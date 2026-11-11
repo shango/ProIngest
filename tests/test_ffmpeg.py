@@ -734,3 +734,40 @@ class TestTheLoggedCommand:
         assert ffmpeg.command_line(command) == 'ffmpeg -i "My Drive/a b.mov"'
         monkeypatch.setattr(sys, "platform", "darwin")
         assert ffmpeg.command_line(command) == "ffmpeg -i 'My Drive/a b.mov'"
+
+
+class TestTheReviewOf20261111:
+    def binaries(self, folder: Path) -> tuple[Path, Path]:
+        folder.mkdir()
+        made = []
+        for tool in ("ffmpeg", "ffprobe"):
+            path = folder / ffmpeg._platform_binary(tool)
+            path.write_text("")
+            made.append(path)
+        return made[0], made[1]
+
+    def test_an_override_naming_ffmpeg_finds_ffprobe_beside_it(self, tmp_path: Path) -> None:
+        """The Settings help invites the binary itself; ffprobe was then ffmpeg."""
+        tool, probe = self.binaries(tmp_path / "bin")
+        assert ffmpeg.resolve_tool("ffprobe", override=tool) == probe
+        assert ffmpeg.resolve_tool("ffmpeg", override=tool) == tool
+
+    def test_a_timeout_is_a_failed_exit_not_a_crash(self) -> None:
+        """A probe stalled on a slow mount was a crash of the whole scan."""
+        result = ffmpeg.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=1)
+        assert result.returncode == -1 and "timed out" in result.stderr
+
+    def test_a_late_start_is_leading_silence_and_the_length_holds(self, tmp_path: Path) -> None:
+        """User, 2026-11-11: a wav covers only the cut, so a picture extended before the cut
+        hears silence until the cut's In."""
+        import wave
+
+        source = fixtures.make_wav(tmp_path / "a.wav", seconds=1.0)
+        out = tmp_path / "o.wav"
+        ffmpeg.extract_audio(source, out, skip=-0.25, duration=1.0)
+        with wave.open(str(out)) as read:
+            count, rate, channels = read.getnframes(), read.getframerate(), read.getnchannels()
+            samples = np.frombuffer(read.readframes(count), dtype=np.int16).reshape(-1, channels)
+        quarter = rate // 4
+        assert count == rate
+        assert np.abs(samples[: quarter - 100]).max() == 0 and np.abs(samples[quarter + 100 :]).max() > 0

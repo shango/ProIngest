@@ -148,7 +148,8 @@ class TestPlan:
         assert edl is not None
         lines = edl.read_text().splitlines()
         second = next(i for i, line in enumerate(lines) if line.startswith("002"))
-        lines.insert(second + 1, "M2   AX             000.0                00:00:00:00")
+        reel = lines[second].split()[1]  # an M2 names its event's reel, as Resolve writes it
+        lines.insert(second + 1, f"M2   {reel:<8} 000.0                00:00:00:00")
         edl.write_text("\n".join(lines) + "\n")
         row = batch.rows[1]
         row.identity = naming.ShotIdentity("MELT0002", "colorChart", "01")
@@ -650,7 +651,8 @@ class TestAnHdri:
         assert edl is not None
         lines = edl.read_text().splitlines()
         second = next(i for i, line in enumerate(lines) if line.startswith("002"))
-        lines.insert(second + 1, "M2   AX             000.0                00:00:00:00")
+        reel = lines[second].split()[1]  # an M2 names its event's reel, as Resolve writes it
+        lines.insert(second + 1, f"M2   {reel:<8} 000.0                00:00:00:00")
         edl.write_text("\n".join(lines) + "\n")
         segment = planned(with_render).segments[1]
         assert (segment.length, segment.freeze, segment.prerender) == (FRAMES, False, True)

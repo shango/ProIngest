@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from proingest.core import fixit, models, scan
+from proingest.core import fixit, models, qc, scan
 from proingest.core.models import Batch, QCResult, ShotRow, Turnover
 from tests.fixtures import media as fixtures
 
@@ -195,6 +195,7 @@ class TestTheReport:
         fixtures.make_meta_csv(
             folder / "metadata.csv", [("MELT0001_pl01", "MELT0001", "pl01"), ("GONE", "MELT0002", "pl01")]
         )
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["MELT0001_pl01", "GONE"], duration=4)
         report = only(scanned(folder))
         item = titled(report, fixit.ADVICE["QC-012"].title)
         assert item.advice.where == "folder" and item.blocks
@@ -207,6 +208,7 @@ class TestTheReport:
         fixtures.make_meta_csv(
             folder / "metadata.csv", [("MELT0001_pl01", "MELT0001", "pl01"), ("GONE", "MELT0002", "pl01")]
         )
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["MELT0001_pl01", "GONE"], duration=4)
         (clip,) = titled(only(scanned(folder)), fixit.ADVICE["QC-012"].title).clips
         assert clip.looked_for == str(folder / "GONE")
         assert clip.named_by.startswith("the metadata CSV (metadata.csv), File Name column")
@@ -333,6 +335,78 @@ class TestWhatHolds:
 
     def test_a_row_error_still_stops_its_clip(self, tmp_path: Path) -> None:
         batch = scanned(turnover(tmp_path))
-        batch.rows[0].qc.append(QCResult("QC-066", "error", "row", "no event"))
-        item = titled(only(batch), fixit.ADVICE["QC-066"].title)
+        batch.rows[0].qc.append(QCResult("QC-067", "error", "row", "two events"))
+        item = titled(only(batch), fixit.ADVICE["QC-067"].title)
         assert item.blocks and "Stops these clips from being delivered." in fixit._item_html(item)
+
+
+class TestTurnover161:
+    """Every mistake in turnover161's handover (2026-11-10), each said plainly on the page.
+
+    User, 2026-11-11: "Please be certain that the fix it link would have flagged all these user
+    errors and would have explained them, simply." Rebuilt from fixture media: two cut clips
+    with one `cp02`, a `pl01` that is not on the timeline, two different clips that are both a
+    bare `colorChart`, an HDRI cut on the timeline and left out of the CSV, and AMFs from
+    Resolve's `Still` preset, which writes no timestamp.
+    """
+
+    ROWS = (
+        ("MELT0001_pl01", "MELT0001", "pl01"),
+        ("MELT0002_pl01", "MELT0001", "cp02"),
+        ("MELT0003_pl01", "MELT0001", "cp02"),
+        ("MELT0004_pl01", "MELT0001", "colorChart"),
+        ("MELT0005_pl01", "MELT0001", "colorChart"),
+        ("MELT0006_pl01", "MELT0001", "pl01"),
+    )
+    HDRI = "MELT0001_pl01_HDRI_01_v01.exr"
+
+    def handover(self, tmp_path: Path) -> Path:
+        folder = fixtures.make_turnover(tmp_path / FOLDER, shots=6, frames=4)
+        fixtures.make_meta_csv(folder / "metadata.csv", list(self.ROWS))
+        cut = [name for name, _, _ in self.ROWS[:5]]
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", [*cut, self.HDRI], duration=4)
+        for path in folder.glob("*.amf"):
+            path.rename(path.with_name(path.name.replace("_2026-09-28_180306Z", "")))
+        return folder
+
+    def page(self, folder: Path) -> str:
+        found = scanned(folder)
+        qc.apply_batch_rules(found, fixtures.SMALL_RULES)
+        return fixit.render(found, DAY)
+
+    def test_the_plate_number_not_counted_up_names_both_clips_and_the_next_number(
+        self, tmp_path: Path
+    ) -> None:
+        page = self.page(self.handover(tmp_path))
+        assert fixit.ADVICE["QC-011"].title in page
+        assert "MELT0002_pl01 and MELT0003_pl01 are both MELT0001 cp02. Make one cp03." in page
+
+    def test_a_clip_off_the_timeline_is_not_on_the_page_and_holds_nothing(self, tmp_path: Path) -> None:
+        page = self.page(self.handover(tmp_path))
+        assert "MELT0006_pl01" not in page
+        assert "are both MELT0001 pl01" not in page, "MELT0001_pl01 is cut and nothing else is pl01"
+
+    def test_an_hdri_left_out_of_the_csv_is_said(self, tmp_path: Path) -> None:
+        page = self.page(self.handover(tmp_path))
+        assert fixit.ADVICE["QC-068"].title in page
+        assert f"<code>{self.HDRI}</code> - EDL event 006" in page, "the clip and its event, once"
+        assert "is on the timeline" not in page, "not the heading said again"
+
+    def test_two_charts_with_one_name_are_said(self, tmp_path: Path) -> None:
+        page = self.page(self.handover(tmp_path))
+        assert fixit.ADVICE["QC-072"].title in page
+        assert "are both MELT0001 colorChart01" in page and "colorChart02" in page
+
+    def test_the_still_preset_amfs_are_read(self, tmp_path: Path) -> None:
+        page = self.page(self.handover(tmp_path))
+        assert fixit.ADVICE["QC-046"].title not in page
+        assert fixit.ADVICE["QC-075"].title not in page
+
+    def test_a_folder_with_no_amfs_says_so(self, tmp_path: Path) -> None:
+        """Turnover161 at 14:15: a new EDL had arrived and its AMFs had not."""
+        folder = self.handover(tmp_path)
+        for path in folder.glob("*.amf"):
+            path.unlink()
+        page = self.page(folder)
+        said = "The turnover folder has no AMFs at all, and the metadata CSV has no Input Color Space."
+        assert said in page

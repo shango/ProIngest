@@ -32,7 +32,7 @@ permanent status bar label says when it expires. Running from source never expir
 +------------------------------------------------------------------+
 | Fix-it report (a link, section 6.3)                              |
 +------------------------------------------------------------------+
-| Bottom dock (collapsible, tabs): Issues | Log | Deliverables (for selected row) |
+| Bottom dock (collapsible, tabs): Issues | Log | Deliverables | CSV View          |
 +------------------------------------------------------------------+
 | Status bar: scan/render progress bar, jobs running, ETA, GPU on/off |
 +------------------------------------------------------------------+
@@ -198,6 +198,61 @@ check that would have caught turnover134's mirror ball typed SECA0001). The edit
 the Issues dock shows; nothing re-runs. The page is self-contained, light or dark with the
 system, and loads nothing from the network.
 
+## 6.4 CSV View tab
+
+The fourth tab of the Details dock, named **CSV View** (user, 2026-11-11, option A of the
+mockups: "Please build option A"; "This new tab should be named CSV View"). **What arrived, for checking**: one line per clip that the turnover's metadata CSV
+lists or its EDL cuts. **Read by the scan itself** (review, 2026-11-11): `core/handover.py`
+runs `scan.scan_turnover` on the folder as it is (the batch's probe cache, so only a new or
+changed file is probed) and lays out its rows and findings, so the table is what a re-scan
+would deliver and cannot disagree with it. The clips that deliver nothing are lines too: no
+Shot Type, not on the timeline, one still name for two files, and a file the timeline cuts
+that the CSV leaves out. A generator or title is not a line.
+
+- **Six columns collapsed**: File Name, Shot, Shot Type, Timeline (the EDL events that cut it),
+  AMF and CLF. **Show all columns** adds every other column of the CSV beside them, in file
+  order, scrolling sideways; the button says how many. **File Name stays pinned** at the left
+  edge however far it is scrolled (user, 2026-11-11), with a separator where the rest slides
+  under it: a second view of the same rows and selection laid over the table, Qt's frozen
+  column pattern.
+- **A problem is obvious**: it reads in words, in the error (red) or warning (amber) color, bold,
+  with a dot, and its tooltip says what to do. `cp02, twice` (two clips would deliver one name,
+  with the next number to use), `colorChart, twice` (two files with one still's name, a
+  warning), `not in CSV` (a clip on the timeline the CSV leaves out, such as turnover161's
+  HDRIs), `missing` (no AMF, saying whether the folder has none at all, or a CLF the AMF names
+  and the folder lacks). Grey is nothing to do: `not on timeline`, `not needed`,
+  `none, CDL in the AMF`, `none, ungraded`.
+- **Every problem the scan holds a clip for has a cell**: File Name for a missing, doubled or
+  unreadable file (QC-012 to 015, 022), Shot Type for a bad or clashing name (QC-010, 011,
+  065, 072), Timeline for no cut or one it cannot pair (QC-066, 067), AMF for none or two
+  (QC-046, 075), CLF for one missing, changed or unreadable (QC-076). Each tooltip says what
+  is wrong, then what to do, short. The next free number comes from `qc.free_names`, as the
+  Fix-it report's and the scan's do.
+- **The turnover in view** is the selected heading's, else the first selected shot's, else the
+  batch's first. Read on a worker thread, only while the tab is the one shown, once per
+  turnover until that turnover is scanned again; the line above the table says which turnover
+  and how many rows. A folder with no EDL or CSV, or one that will not read, says so there.
+- **Only a scanned turnover is shown** (user, 2026-11-11): a turnover joins the batch when its
+  scan is complete, and before any has, the tab reads "Run a scan on a turnover." A turnover
+  being scanned again reads "Scanning <turnover>..." until the scan is in, then is read anew.
+- **Paged by turnover** (user, 2026-11-11): beside Refresh View, previous, a list of the
+  batch's turnovers in its order, and next; hidden when the batch has none, previous and next
+  greyed at the ends. The picker keeps no turnover of its own: picking one selects its heading
+  in the shot list, and selecting in the shot list moves the picker, so the two always agree.
+  The line beside it gives the counts, the turnover's name being in the picker.
+- **Changed since the scan** (user, 2026-11-11): when the folder's EDL or metadata CSV is no
+  longer the one the scan read (the digests the scan stored, `Turnover.edl_digest` and
+  `csv_digest`), an amber line under the top one says "The metadata CSV has changed since the
+  scan. Re-scan to deliver it.", with **Re-scan** beside it (the turnover in view, edits carried
+  over, as the Scan action does). The table shows the folder as it is now; the shot list still
+  delivers what was scanned until the re-scan. An AMF or CLF changed alone is not caught: the
+  scan keeps no digest of them. A batch from before digests (2026-09-23) is not compared.
+- **Refresh View** (user, 2026-11-11: "a prominent Update button", named "Refresh View"): the
+  tab's one filled accent button, first on the line above the table. It reads the turnover in
+  view from its folder again, so a CSV or AMF fixed on disk shows without a re-scan. Off when
+  no turnover is in view and while a read is going.
+- Read only, like the rest of the dock.
+
 ## 7. Run and progress
 
 - Run opens no dialog if the delivery root is set; otherwise it prompts once.
@@ -208,7 +263,7 @@ system, and loads nothing from the network.
 - **A crash during a run is recovered from the disk** (review, 2026-11-08, OQ-96): the batch file is written before the first job starts with what is about to render marked rendering, and reopening it, or the next Run, takes every file that landed under its final name as done. The next Run finishes the rest at the same version.
 - **Opening a batch reads the disk off the UI thread** (review, 2026-11-08): the run strip and the status bar say "Opening <file>: checking what is on disk" while every deliverable, turnover folder and root is checked, and the window is locked as during a scan. A drop of folders is checked the same way.
 - On completion a non-modal banner above the list reads "Batch complete: 27 done, 1 failed, 2 skipped. Exports written to ...". Click opens the folder.
-- **Nothing stops a run but the delivery root** (user, 2026-10-07). A shot with an error is held back and every other shot renders. A delivery root that is not writable or has too little space (QC-062, QC-063) opens a popup, "The run cannot start", and nothing is rendered. From 2026-09-23 (D8) to 2026-10-07 any must-fix anywhere stopped the run.
+- **Nothing stops a run but the delivery root** (user, 2026-10-07). A shot with an error is held back and every other shot renders. A delivery root that is not writable (QC-062) opens a popup, "The run cannot start", and nothing is rendered. From 2026-09-23 (D8) to 2026-10-07 any must-fix anywhere stopped the run. Too little free space (QC-063) stopped a run too until 2026-11-11, when the user retired the check.
 
 **Two things about a stopped run that this list said too simply** (M5.5, 2026-09-12). The
 records of a stopped run **are** applied to the rows, because a job that finished before Stop

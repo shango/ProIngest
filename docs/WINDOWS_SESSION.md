@@ -86,3 +86,19 @@ Run it with a real turnover on a Windows 11 machine with Google Drive for deskto
       reports written; closing during it closes with no crash dialog; ending the task in Task
       Manager mid render, then reopening the batch on `G:`, shows the landed files done and
       Run finishes the rest at v01.
+- [ ] The CSV View tab (2026-11-11): scan a turnover on `G:`, open Details, CSV View: one line
+      per clip, six columns, problems in red or amber with a dot and a tooltip; Show all
+      columns adds the CSV's columns and scrolls sideways; nothing freezes while it reads.
+      Scrolled sideways, File Name stays at the left, its rows level with the rest at 100%
+      and 150% display scaling. Delete an AMF in Explorer and press Refresh View: that
+      clip's AMF turns red `missing` with no re-scan. With two turnovers, ◀, ▶ and the
+      list page between them and move the shot list's selection; the list is readable.
+      Re-export a CSV and press Refresh View: the amber changed-since-scan line shows, and
+      Re-scan clears it.
+- [ ] The polish pass (2026-11-11): the scroll bars are thin and dark, not the light gray
+      Windows ones; tooltips and every dropdown list are dark; Run is filled blue when it can
+      run; the bands between the docks drag and turn blue on hover; at 150% scaling the CSV
+      View's chevrons are sharp.
+- [ ] The review of 2026-11-11: with the day's `qc_ingest_log_...xlsx` open in Excel, Export
+      again: after a few seconds of retrying it reports a failure (note what it says), and no
+      `.xlsx.part` is left in `_reports`. With the batch file in a Drive folder mid sync, edits autosave.

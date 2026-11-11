@@ -41,9 +41,12 @@ from proingest.core import color
 
 SUFFIX = ".amf"
 
-_INDEX = re.compile(r"_(\d+)_\d{4}-\d{2}-\d{2}_\d{6}Z$")
-"""The timeline index Resolve writes before the export's timestamp:
-`..._C4261_1_2026-09-28_180306Z.amf` is index 1, the second video event."""
+_INDEX = re.compile(r"_(\d+)(?:_\d{4}-\d{2}-\d{2}_\d{6}Z)?$")
+"""The timeline index Resolve writes last, or before the export's timestamp when there is one:
+`..._C4261_1_2026-09-28_180306Z.amf` (`Dailies Request`) is index 1, the second video event,
+and so is `META_EDITING_SHOT3012_Timeline_C4261_1.amf` (`Still`, which writes no timestamp:
+turnover161, 2026-11-11). A wrong index costs nothing worse than a fallback, because the
+clip the AMF names is checked against the event's (`scan.Grades.attach`)."""
 
 _PRESET = re.compile(r",\s*([^,]*Request)\s*,", re.IGNORECASE)
 """The export preset in `amfInfo/description`: `Tool Test2, turnover097, Dailies Request,

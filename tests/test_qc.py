@@ -890,75 +890,6 @@ class TestDestinationWritable:
         assert list(tmp_path.iterdir()) == []
 
 
-class TestFreeSpace:
-    def test_enough_room_is_clean(self, tmp_path: Path) -> None:
-        batch = Batch(delivery_root=tmp_path, rows=[row()])
-        assert qc.check_free_space(batch) == []
-
-    def test_not_enough_room_is_qc_063(self, tmp_path: Path) -> None:
-        batch = Batch(delivery_root=tmp_path, rows=[row()])
-        assert batch.rows[0].media is not None
-        batch.rows[0].media.size = 1 << 60
-        results = qc.check_free_space(batch)
-        assert ids(results) == ["QC-063"]
-        assert results[0].severity == "error"
-        assert results[0].scope == "batch"
-
-    def test_no_delivery_root_is_qc_062s_business(self) -> None:
-        assert qc.check_free_space(Batch(rows=[row()])) == []
-
-    def test_the_estimate_charges_every_picture_deliverable(self) -> None:
-        batch = Batch(rows=[row()])
-        assert batch.rows[0].media is not None
-        batch.rows[0].media.is_sequence = False
-        batch.rows[0].media.size = 264_000  # a movie: 1000 bytes a frame over 264 frames
-        assert qc.estimate_output_bytes(batch) == 1000 * 240 * qc.PICTURE_DELIVERABLES_PER_ROW
-
-    def test_a_sequence_size_is_one_frame(self) -> None:
-        """Review, 2026-11-08: a sequence's size is its first frame's (`media.index_directory`),
-        and dividing it by the frame count under-counted by about the length."""
-        batch = Batch(rows=[row()])
-        assert batch.rows[0].media is not None and batch.rows[0].media.is_sequence
-        batch.rows[0].media.size = 1000
-        assert qc.estimate_output_bytes(batch) == 1000 * 240 * qc.PICTURE_DELIVERABLES_PER_ROW
-
-    def test_only_rows_that_will_render_are_charged(self) -> None:
-        """Review, 2026-11-08: skipped, held, complete (QC-061) and failed rows, a style frame
-        and a turnover whose folder moved (QC-069) write nothing."""
-        renders = row()
-        skipped = row()
-        skipped.skipped = True
-        held = row()
-        held.qc.append(QCResult("QC-012", "error", "row", "no such file"))
-        red = row()
-        red.qc.append(QCResult("QC-089", "error", "row", "260 frames"))  # renders all the same
-        complete = row()
-        complete.deliverables = [delivered("MELT0001_pl01_audio_v01.wav", "audio")]
-        failed = row()
-        failed.deliverables = [replace(delivered("MELT0001_pl01_audio_v01.wav", "audio"), status="failed")]
-        style = row()
-        style.identity = naming.ShotIdentity("MELT0001", naming.STYLE_FRAME_KIND, "01")
-        moved = row()
-        moved.turnover_id = "t2"
-        gone = Turnover("t2", Path("/gone"), qc=[QCResult("QC-069", "error", "turnover", "moved")])
-        rows = [renders, skipped, held, red, complete, failed, style, moved]
-        for target in rows:
-            assert target.media is not None
-            target.media.size = 1000
-        batch = Batch(turnovers=[Turnover("t1", Path("/t")), gone], rows=rows)
-        assert qc.estimate_output_bytes(batch) == 2 * 1000 * 240 * qc.PICTURE_DELIVERABLES_PER_ROW
-
-    def test_preflight_estimates_after_it_holds_a_moved_turnover(self, tmp_path: Path) -> None:
-        """QC-069 is refreshed in the same pre-flight, so the estimate runs after it."""
-        plate = row()
-        assert plate.media is not None
-        plate.media.size = 1 << 60
-        batch = Batch(delivery_root=tmp_path, turnovers=[Turnover("t1", tmp_path / "gone")], rows=[plate])
-        qc.preflight(batch, decoders=frozenset({"exr"}))
-        assert "QC-069" in ids(batch.turnovers[0].qc)
-        assert "QC-063" not in ids(batch.qc)
-
-
 class TestPreflight:
     def test_it_records_what_the_disk_says(self, tmp_path: Path) -> None:
         delivery = tmp_path / "delivery"
@@ -994,7 +925,7 @@ class TestBlockingResults:
 
     def test_a_batch_scope_warning_does_not(self, tmp_path: Path) -> None:
         batch = Batch(delivery_root=tmp_path, rows=[row()])
-        batch.qc.append(QCResult("QC-063", "warning", "batch", "not much room left"))
+        batch.qc.append(QCResult("QC-062", "warning", "batch", "slow to answer"))
         assert qc.blocking_results(batch) == []
 
     def test_a_turnover_scope_error_does_not_stop_the_run(self, tmp_path: Path) -> None:
@@ -1006,7 +937,11 @@ class TestBlockingResults:
         broken.qc.append(QCResult("QC-012", "error", "row", "no such file"))
         assert qc.must_fix(Batch(delivery_root=tmp_path, rows=[broken])) == []
 
-    def test_only_the_batch_scope_errors_are_said(self, tmp_path: Path) -> None:
+    def test_only_the_delivery_root_error_is_said_and_an_old_free_space_one_is_not(
+        self, tmp_path: Path
+    ) -> None:
+        """QC-063 retired (user, 2026-11-11: "we don't need to qc this"): one saved in an older
+        batch no longer stops a run."""
         broken = row()
         broken.qc.append(QCResult("QC-012", "error", "row", "no such file"))
         batch = Batch(delivery_root=tmp_path, rows=[broken])
@@ -1014,10 +949,7 @@ class TestBlockingResults:
             QCResult("QC-062", "error", "batch", "not writable"),
             QCResult("QC-063", "error", "batch", "no room"),
         ]
-        assert [(where, result.rule_id) for where, result in qc.must_fix(batch)] == [
-            ("batch", "QC-062"),
-            ("batch", "QC-063"),
-        ]
+        assert [(where, result.rule_id) for where, result in qc.must_fix(batch)] == [("batch", "QC-062")]
 
     def test_a_skipped_row_s_error_does_not(self, tmp_path: Path) -> None:
         broken = row()
@@ -1051,7 +983,7 @@ class TestBlockingResults:
         assert qc.must_fix(batch) == []
 
     def test_only_the_delivery_root_rules_stop_a_run(self) -> None:
-        assert frozenset({"QC-062", "QC-063"}) == qc.RUN_STOPPING_RULES
+        assert frozenset({"QC-062"}) == qc.RUN_STOPPING_RULES
 
     def test_a_qc_151_is_logged_without_saying_it_blocks(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -1144,9 +1076,9 @@ class TestLogResults:
         turnover = Turnover("t1", tmp_path / "T")
         turnover.qc = [QCResult("QC-071", "error", "turnover", "the ALE does not match")]
         batch = Batch(delivery_root=tmp_path, turnovers=[turnover], rows=[plate])
-        batch.qc = [QCResult("QC-063", "warning", "batch", "not much room left")]
+        batch.qc = [QCResult("QC-062", "warning", "batch", "slow to answer")]
         assert [message for _, message in self.logged(caplog, batch)][:3] == [
-            "after the scan: batch: QC-063 not much room left",
+            "after the scan: batch: QC-062 slow to answer",
             "after the scan: T: QC-071 Fix in Resolve - the ALE does not match",
             "after the scan: T / MELT0001 (MELT0001_pl01) / r.mp4: QC-100 ffmpeg failed",
         ]

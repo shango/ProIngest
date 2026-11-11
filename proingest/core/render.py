@@ -38,7 +38,6 @@ import multiprocessing
 import shutil
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
@@ -51,7 +50,7 @@ import numpy as np
 import numpy.typing as npt
 import PyOpenColorIO as ocio
 
-from proingest.core import color, exr, ffmpeg, frames, logsetup, media, naming, qc, resize
+from proingest.core import atomic, color, exr, ffmpeg, frames, logsetup, media, naming, qc, resize
 from proingest.core.models import DEFAULT_WORKERS, Batch, Deliverable, QCResult
 from proingest.core.planner import DeliverableJob
 
@@ -207,22 +206,8 @@ def _accept_landed(job: DeliverableJob, deliverable: Deliverable) -> Deliverable
     return deliverable
 
 
-_PATIENCE = (0.25, 0.5, 1.0, 2.0)
-"""Seconds to wait between attempts at a rename or a removal that was refused.
-
-On Windows a file Drive, a virus scanner or the indexer has open cannot be renamed or
-deleted, and the hold is usually gone within a second or two."""
-
-
-def _patiently(action: Callable[[], object]) -> None:
-    """Run a rename or a removal, trying again a few times when it is refused."""
-    for delay in _PATIENCE:
-        try:
-            action()
-            return
-        except PermissionError:
-            time.sleep(delay)
-    action()
+_patiently = atomic.patiently
+"""Rename or remove, waiting out a Windows hold (`core/atomic.py`)."""
 
 
 def _discard(temp: Path) -> None:
@@ -400,6 +385,15 @@ def _source_pixels(job: DeliverableJob) -> Generator[npt.NDArray[np.float32], No
     if job.in_frame is None or job.out_frame is None:
         raise RenderError(f"{job.name} has no frame range")
 
+    if not job.source_is_sequence and job.source.suffix.lower() == EXR_SUFFIX:
+        # A single EXR (a mirror ball, a grey ball) is read as a sequence's frames are:
+        # through ffmpeg its values above 1.0 came out clamped, or zero when it was not
+        # resized (review, 2026-11-11, ffmpeg 6.1).
+        still = _fit(exr.read_pixels(job.source), job.fitted_size)
+        for _ in job.output_frames():
+            yield still
+        return
+
     if job.source_is_sequence and job.source.suffix.lower() == EXR_SUFFIX:
         for output_frame in job.output_frames():
             frame_path = media.frame_path_for(job.source, job.source_frame(output_frame))
@@ -560,15 +554,24 @@ def _audio_skip(job: DeliverableJob) -> float:
     point, confirmed by the user 2026-09-11. OQ-27. That also means the wav does not
     extend past the delivered range, so a shot extended into the handles outruns it; see
     the `apad` note in `ffmpeg.encode_command` for why that does not truncate the picture.
+
+    **A separate wav covers only the cut** (user, 2026-11-11: "Only the cut on the
+    timeline"), so it is counted from the cut's In (`audio_start_frame`), not the file's
+    first frame: a picture trimmed in skips the trim, and one extended before the cut is
+    negative, the sound starting that much late (leading silence). The picture's own track
+    covers the whole file and is counted from its first frame, as before.
     """
     if job.in_frame is None or (job.kind == "ref_mp4" and job.audio_source is None):
         return 0.0
     rate = job.source_rate or job.rate
     if rate is None:
         return 0.0
-    offset = job.in_frame - job.source_start_frame
+    start = job.audio_start_frame if job.audio_start_frame is not None else job.source_start_frame
+    offset = job.in_frame - start
+    if job.audio_start_frame is None:
+        offset = max(0, offset)
     # At the source's own rate, because that is the rate its sound was recorded against.
-    return max(0, offset) * rate.denominator / rate.numerator
+    return offset * rate.denominator / rate.numerator
 
 
 def _audio_tempo(job: DeliverableJob) -> float:

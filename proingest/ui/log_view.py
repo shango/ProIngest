@@ -56,7 +56,7 @@ SAVE_TEXT = "Save Logs as CSV..."
 """Every kept log file as one CSV, for the editor to send when something went wrong.
 The window answers it, because it owns the dialogs and knows where the logs are."""
 
-WIDTHS = (90, 70, 130, 900)
+WIDTHS = (90, 86, 130, 900)
 
 MAX_LINES = 5000
 """How much of the tail the panel keeps. The file keeps all of it.
@@ -230,7 +230,9 @@ class LogView(QWidget):
         bar.addWidget(self.level_box)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.selected_only)
+        bar.addSpacing(6)
         bar.addWidget(self.count)
+        bar.addSpacing(6)
         bar.addWidget(self.save_button)
 
         layout = QVBoxLayout(self)

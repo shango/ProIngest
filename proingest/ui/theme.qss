@@ -14,6 +14,13 @@
      accent  #4d8fd6   selection and primary actions
      warn    #cf9a3a   amber, done    #58a97a  green, error #cf5a52  red
 
+   and the steps between them:
+
+     edge    #333944   a hovered border, a scroll bar's handle
+     edge+   #4a5160   a hovered scroll bar handle
+     off     #5c626d   disabled text only; it is too faint to be read as content
+     chosen  #1f3c5c   a selected row, with its text at #eef1f5
+
    Row tints and the status dot (UI_SPEC section 3) are painted by the shot list's
    delegate rather than here, because they vary per row and a stylesheet cannot see a
    model. The three state colors are listed above so both ends agree on them. */
@@ -57,6 +64,21 @@ QMenuBar::item:selected, QMenu::item:selected {
 QMenu {
   background: #1b1e23;
   border: 1px solid #262a31;
+  padding: 4px 0;
+}
+
+QMenu::item {
+  padding: 5px 24px 5px 14px;
+}
+
+QMenu::item:disabled {
+  color: #5c626d;
+}
+
+QMenu::separator {
+  background: #262a31;
+  height: 1px;
+  margin: 4px 0;
 }
 
 QToolButton, QPushButton {
@@ -77,6 +99,123 @@ QToolButton:pressed, QPushButton:pressed {
 QToolButton:disabled, QPushButton:disabled {
   color: #5c626d;
   border-color: #1b1e23;
+}
+
+/* Run, the one action the rest of the toolbar prepares for: the accent, filled, as the
+   CSV View tab's Refresh View is. Greyed like any other while it cannot run. */
+#toolbar_run {
+  background: #4d8fd6;
+  border-color: #4d8fd6;
+  color: #0e0f12;
+  font-weight: 600;
+}
+
+#toolbar_run:hover {
+  border-color: #ced3db;
+}
+
+#toolbar_run:disabled {
+  background: #1b1e23;
+  border-color: #1b1e23;
+  color: #5c626d;
+  font-weight: normal;
+}
+
+/* The bands between the window's docks. Qt's default is a dotted grip drawn mid-band,
+   which read as a stray mark; a line in the separator color, the accent while dragged. */
+QMainWindow::separator {
+  background: #15171b;
+  width: 4px;
+  height: 4px;
+}
+
+QMainWindow::separator:hover {
+  background: #4d8fd6;
+}
+
+/* Tooltips carry the CSV View tab's reasons and the toolbar's "why is this grayed", so
+   they are part of the theme, not the platform's pale yellow or white. */
+QToolTip {
+  background: #1b1e23;
+  border: 1px solid #333944;
+  color: #ced3db;
+  padding: 4px 6px;
+}
+
+/* Scroll bars: thin and flat, on the ground they scroll. The platform's are light gray
+   on Windows, the brightest thing in the window. */
+QScrollBar:vertical {
+  background: transparent;
+  width: 10px;
+  margin: 0;
+}
+
+QScrollBar:horizontal {
+  background: transparent;
+  height: 10px;
+  margin: 0;
+}
+
+QScrollBar::handle:vertical {
+  background: #333944;
+  min-height: 28px;
+  margin: 2px;
+  border-radius: 3px;
+}
+
+QScrollBar::handle:horizontal {
+  background: #333944;
+  min-width: 28px;
+  margin: 2px;
+  border-radius: 3px;
+}
+
+QScrollBar::handle:hover {
+  background: #4a5160;
+}
+
+QScrollBar::add-line, QScrollBar::sub-line {
+  width: 0;
+  height: 0;
+  border: 0;
+}
+
+QScrollBar::add-page, QScrollBar::sub-page {
+  background: transparent;
+}
+
+QAbstractScrollArea::corner {
+  background: #0e0f12;
+}
+
+/* Every list to pick from (the Log tab's level, Settings' choices, the CSV View tab's
+   turnover), dressed as a button with the line edit's focus. */
+QComboBox {
+  background: #1b1e23;
+  border: 1px solid #262a31;
+  color: #ced3db;
+  padding: 4px 8px;
+}
+
+QComboBox:hover {
+  border-color: #333944;
+}
+
+QComboBox:focus {
+  border-color: #4d8fd6;
+}
+
+QComboBox:disabled {
+  color: #5c626d;
+}
+
+QComboBox QAbstractItemView {
+  background: #1b1e23;
+  border: 1px solid #262a31;
+  color: #ced3db;
+  outline: 0;
+  selection-background-color: #4d8fd6;
+  selection-color: #0e0f12;
 }
 
 QDockWidget {
@@ -228,6 +367,13 @@ QLineEdit:focus {
   padding: 7px 10px;
 }
 
+/* ---- the Log tab ---- */
+
+/* How many lines the filters leave: a count about the list, quieter than the list. */
+#log_count {
+  color: #868d9a;
+}
+
 /* ---- the Fix-it report link, between the list and the Details dock ---- */
 
 #fixit_bar {
@@ -251,7 +397,7 @@ QLineEdit:focus {
 }
 
 #metadata_placeholder {
-  color: #5c626d;
+  color: #868d9a;
   padding: 20px;
 }
 
@@ -288,7 +434,7 @@ QLineEdit:focus {
 }
 
 #metadata_label {
-  color: #5c626d;
+  color: #868d9a;
 }
 
 #metadata_value {
@@ -298,7 +444,7 @@ QLineEdit:focus {
 #metadata_copy {
   background: transparent;
   border: 0;
-  color: #5c626d;
+  color: #868d9a;
   padding: 0 4px;
 }
 
@@ -327,7 +473,7 @@ QLineEdit:focus {
 /* Help lines sit under the field they explain, so they are quieter than a label and
    never the same weight as a value. */
 #settings_note {
-  color: #5c626d;
+  color: #868d9a;
 }
 
 /* A value the tool states rather than takes. Monospaced because two of the three are
@@ -365,12 +511,48 @@ QCheckBox::indicator:checked {
   border-color: #4d8fd6;
 }
 
-QSpinBox::up-button, QSpinBox::down-button {
-  background: #262a31;
-  border: 0;
-  width: 14px;
+
+/* The CSV View tab's Refresh View: filled with the accent, the one primary action on the tab
+   (user, 2026-11-11: "a prominent Update button", named "Refresh View"). */
+#handover_refresh {
+  background: #4d8fd6;
+  border: 1px solid #4d8fd6;
+  color: #0e0f12;
+  font-weight: bold;
+  padding: 5px 18px;
 }
 
-QSpinBox::up-button:hover, QSpinBox::down-button:hover {
-  background: #333944;
+#handover_refresh:hover {
+  border-color: #ced3db;
+}
+
+#handover_refresh:disabled {
+  background: #1b1e23;
+  border-color: #262a31;
+  color: #5c626d;
+}
+
+/* File Name pinned over the CSV View table's left edge: a separator where the rest of
+   the table slides under it. */
+#handover_pinned {
+  border: 0;
+  border-right: 1px solid #262a31;
+}
+
+/* The CSV View tab's changed-since-scan line: a warning, so amber text, on its own band
+   under the top line, with Re-scan beside it. */
+#handover_notice {
+  background: #1b1e23;
+  border-top: 1px solid #262a31;
+  border-bottom: 1px solid #262a31;
+}
+
+#handover_notice_text {
+  color: #cf9a3a;
+  font-weight: bold;
+}
+
+/* The CSV View tab's previous and next: square, so the pair frames the turnover list. */
+#handover_previous, #handover_next {
+  padding: 5px 6px;
 }

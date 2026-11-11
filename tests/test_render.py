@@ -24,7 +24,7 @@ import numpy.typing as npt
 import OpenEXR
 import pytest
 
-from proingest.core import clf, color, exr, ffmpeg, media, naming, qc, render
+from proingest.core import atomic, clf, color, exr, ffmpeg, media, naming, qc, render
 from proingest.core.models import Batch, Deliverable, FrameRate, GradeLook, QCResult, ShotRow
 from proingest.core.planner import DeliverableJob
 from tests.fixtures import color as color_fixtures
@@ -831,6 +831,39 @@ class TestAudioAlignment:
         assert render._audio_skip(job) == 0.0
 
 
+class TestASeparateWavCoversTheCut:
+    """User, 2026-11-11: "Audio, should be the cut. Only the cut on the timeline." A wav beside
+    the clip starts at the cut's In, not the file's first frame."""
+
+    def job(self, tmp_path: Path, in_frame: int) -> DeliverableJob:
+        made = ref_job(
+            tmp_path, tmp_path / "p.mov", in_frame, in_frame + 3, start_frame=1001, audio=Path("a.wav")
+        )
+        return replace(made, audio_start_frame=1013)
+
+    def test_the_cut_as_approved_skips_nothing(self, tmp_path: Path) -> None:
+        assert render._audio_skip(self.job(tmp_path, 1013)) == 0.0
+
+    def test_a_trim_in_skips_only_the_trim(self, tmp_path: Path) -> None:
+        assert render._audio_skip(self.job(tmp_path, 1025)) == pytest.approx(0.5)
+
+    def test_a_picture_extended_before_the_cut_starts_the_sound_late(self, tmp_path: Path) -> None:
+        assert render._audio_skip(self.job(tmp_path, 1007)) == pytest.approx(-0.25)
+        fit = ffmpeg._audio_fit(1.0, 1.0, 0.25)
+        assert fit.startswith("adelay=delays=250:all=1,")
+
+    def test_the_planner_starts_a_separate_wav_at_the_cut(self) -> None:
+        from proingest.core import planner
+        from proingest.core.models import InOut
+        from tests.fixtures.batches import row as batch_row
+
+        shot = batch_row()
+        shot.audio_path = Path("/media/MELT0001_pl01.wav")
+        shot.approved = InOut(1013, 1100)
+        found = planner._shot(shot, shot.identity, Path("/out"), 1, clf.DEFAULT_SHOT_COLOR)
+        assert found is not None and found.audio_start == 1013
+
+
 class TestSequencePaths:
     def test_a_frame_of_the_source_is_found_by_number(self, tmp_path: Path) -> None:
         fixture = fixtures.make_exr_sequence(tmp_path / "src", count=4, first=1001)
@@ -1369,7 +1402,7 @@ class TestTheEnvelopeHoldsTheChecksAndTheRename:
 
     @pytest.fixture(autouse=True)
     def no_waiting(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(render, "_PATIENCE", (0.0, 0.0))
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0, 0.0))
 
     def refuse(self, monkeypatch: pytest.MonkeyPatch, times: int) -> list[Path]:
         """Path.replace raises PermissionError the first `times` calls, then works."""
@@ -1495,3 +1528,27 @@ class TestARetryFindsItsOwnDelivery:
         monkeypatch.setattr(render, "ProcessPoolExecutor", Pool)
         render.execute([raw_job(tmp_path, count=2)], workers=1)
         assert told == [False, True]
+
+
+class TestASingleExrStill:
+    """Review, 2026-11-11: a single EXR (a mirror or grey ball) went through ffmpeg, which
+    clamped its values above 1.0 or zeroed them; it is read as a sequence's frames are."""
+
+    def test_values_above_one_survive(self, tmp_path: Path) -> None:
+        source = tmp_path / "src" / "MELT0001_mirrorBall01.exr"
+        source.parent.mkdir()
+        pixels = np.full((8, 16, 3), 4.0, dtype=np.float32)
+        exr.write_frame(source, pixels)
+        job = DeliverableJob(
+            kind="aux_still",
+            source=source,
+            destination=tmp_path / "out" / "MELT0001_mirrorBall01_v01.exr",
+            version=1,
+            shot_code="MELT0001",
+            elem="mirrorBall01",
+            in_frame=0,
+            out_frame=0,
+            source_size=(16, 8),
+        )
+        (frame,) = list(render._source_pixels(job))
+        assert float(frame.max()) == pytest.approx(4.0, rel=1e-2), "half float, not clamped to 1.0"

@@ -40,7 +40,7 @@ QC-055,A: scan and pre-flight,row,Info,Info tier,No,Logged in the QC log's Issue
 QC-060,A: scan and pre-flight,row,Warning,Info tier,No,Row colored amber and logged; the run goes ahead,Existing deliverables found at version N; this render will be N+1
 QC-061,A: scan and pre-flight,row,Info,Info tier,No,Logged only,Every deliverable already landed; the next Run leaves the row alone
 QC-062,A: scan and pre-flight,batch,Error,Stops the run,Yes,A popup says the run cannot start; nothing renders until the delivery root is fixed,Delivery root not writable
-QC-063,A: scan and pre-flight,batch,Error; Warning if free space cannot be read,Stops the run,Yes when space is known to be short,A popup says the run cannot start; nothing renders until the delivery root is fixed,Free space at the delivery root below the estimated output size
+QC-063,RETIRED 2026-11-11 (user),,,,,,
 QC-064,A: scan and pre-flight,turnover,Warning,Info tier,No,Row colored amber and logged; the run goes ahead,N clips carry no Shot Type and were ignored
 QC-065,A: scan and pre-flight,row,Error,Holds the shot,That shot only,The shot stays unrendered until fixed and re-scanned; every other shot renders,The CSV's two Shot Type columns disagree
 QC-066,A: scan and pre-flight,row,Error,Holds the shot,That shot only,The shot stays unrendered until fixed and re-scanned; every other shot renders,"No EDL event falls inside this clip, so it has no cut and no grade"

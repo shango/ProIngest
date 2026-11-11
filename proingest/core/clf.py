@@ -232,13 +232,19 @@ class ColorSession:
             if event.clip_name:
                 if event.clip_stem.casefold() == stem:
                     found.append(event)
-            elif span is not None and span[0] <= event.source_in <= event.used_out <= span[1]:
-                found.append(event)
+            elif span is not None and row.media is not None:
+                day = frames.frames_per_day(row.media.rate.as_float())
+                first = frames.unwrap(event.source_in, span[0], day)
+                last = frames.unwrap(event.used_out, span[0], day)
+                if span[0] <= first <= last <= span[1]:
+                    found.append(event)
         return found
 
 
 def _timecode_span(media: MediaInfo | None) -> tuple[int, int] | None:
-    """The first and last source timecode frame the file holds, or None when it states none."""
+    """The first and last source timecode frame the file holds, or None when it states none.
+    The last runs past a day's frames for a clip that crosses midnight; `frames.unwrap` reads
+    an event's timecode on the same count."""
     if media is None or media.start_timecode is None:
         return None
     return media.start_timecode, media.start_timecode + media.frame_count - 1
@@ -277,7 +283,9 @@ def approved_in_out(event: ConformEvent, media: MediaInfo) -> InOut:
     and what the EDL's source In counts from (turnover097's events 008 and 015). QC-028 says
     the file has none; the cut is taken as the timeline has it (user, 2026-10-07).
     """
-    start = media.start_frame + (event.source_in - (media.start_timecode or 0))
+    start_tc = media.start_timecode or 0
+    day = frames.frames_per_day(media.rate.as_float())
+    start = media.start_frame + (frames.unwrap(event.source_in, start_tc, day) - start_tc)
     return InOut(start, start + event.duration - 1)
 
 
@@ -330,7 +338,7 @@ _FROM_CLIP = re.compile(r"^\*\s*FROM CLIP NAME:\s*(?P<name>.+?)\s*$", re.IGNOREC
 _TO_CLIP = re.compile(r"^\*\s*TO CLIP NAME:\s*(?P<name>.+?)\s*$", re.IGNORECASE)
 """The incoming clip of a transition. Under a dissolve's incoming event `FROM CLIP NAME` names
 the outgoing clip, so this one names the event (review, 2026-11-08)."""
-_MOTION = re.compile(r"^M2\s+\S+\s+(?P<speed>-?\d+(?:\.\d+)?)\s+")
+_MOTION = re.compile(r"^M2\s+(?P<reel>\S+)\s+(?P<speed>-?\d+(?:\.\d+)?)\s+")
 """A motion effect: `M2   AX   000.0   00:00:40:10`, reel, speed in frames a second, entry."""
 
 
@@ -358,7 +366,10 @@ class _Event:
         to_clip = _TO_CLIP.match(line)
         motion = _MOTION.match(line)
         if motion is not None:
-            self.speed = float(motion["speed"])
+            # Under a dissolve the outgoing clip's M2 follows the incoming event; it is the
+            # incoming clip's only when it names the same reel (review, 2026-11-11).
+            if motion["reel"] == self.head["reel"]:
+                self.speed = float(motion["speed"])
         elif to_clip is not None:
             self.clip_name, self.named_by_to = to_clip["name"], True
         elif from_clip is not None and not self.named_by_to:
@@ -376,6 +387,10 @@ class _Event:
         except ValueError as exc:
             raise ColorSessionError(f"{path}: event {head['event']} has {exc}") from exc
         source_in, source_out, record_in, record_out = times
+        day = frames.frames_per_day(rate.as_float())
+        # An event that runs through midnight ends on the next day's clock (review, 2026-11-11).
+        source_out = frames.unwrap(source_out, source_in, day)
+        record_out = frames.unwrap(record_out, record_in, day)
         if source_out <= source_in:
             return []
         return [

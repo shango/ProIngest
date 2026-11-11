@@ -559,7 +559,7 @@ class TestShotColorOnJobs:
     """
 
     def ingest(self, batch: Batch, tmp_path: Path) -> None:
-        """Put a grade on each row, which is what the scan does from its AMF (`scan._Grades`)."""
+        """Put a grade on each row, which is what the scan does from its AMF (`scan.Grades`)."""
         batch.turnovers.append(Turnover(turnover_id="turnover001", folder=tmp_path))
         for row_ in batch.rows:
             row_.grade = GRADE

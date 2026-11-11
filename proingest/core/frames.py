@@ -24,6 +24,18 @@ MINUTES_PER_HOUR = 60
 HOURS_PER_DAY = 24
 
 
+def frames_per_day(fps: float) -> int:
+    """How many frames a 24 hour timecode clock counts at this rate."""
+    return HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * nominal_rate(fps)
+
+
+def unwrap(frame: int, near: int, day: int) -> int:
+    """A timecode frame read as past midnight when it lies more than half a day before
+    `near`: a night shoot's clip that starts at 23:59:58 holds 00:00:01 a day on, not a day
+    before (review, 2026-11-11). Integers only; nothing else moves."""
+    return frame + day if frame < near - day // 2 else frame
+
+
 def nominal_rate(fps: float) -> int:
     """The integer rate timecode counts at.
 

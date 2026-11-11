@@ -190,16 +190,29 @@ class TestScanTurnover:
         assert rows == []
         assert {r.rule_id for r in turnover.qc} == {"QC-064", "QC-004"}
 
-    def test_a_row_the_edl_says_nothing_about_is_an_error_not_a_guess(self, tmp_path: Path) -> None:
-        """A neighbour's cut and a neighbour's grade both look entirely plausible."""
+    def test_a_clip_no_event_cuts_is_left_out_and_said_once(self, tmp_path: Path) -> None:
+        """User, 2026-11-11, of turnover161's C2194, in the folder and not on the timeline: "If
+        so, ignore it." Never given a neighbour's cut or grade either."""
         folder = tmp_path / GOOD_FOLDER
         fixtures.make_turnover(folder, shots=2, frames=4)
         fixtures.make_final_edl(folder / "FINAL_v01.edl", ["MELT0001_pl01"], duration=4)
-        _, rows = scan.scan_turnover(folder, "t1")
-        orphan = next(row for row in rows if row.clip_name == "MELT0002_pl01")
-        assert "QC-066" in rules(orphan)
-        assert orphan.grade is None and orphan.approved is None
-        assert orphan.current is not None, "it still shows what arrived, so it can be trimmed by hand"
+        turnover, rows = scan.scan_turnover(folder, "t1")
+        assert [row.clip_name for row in rows] == ["MELT0001_pl01"]
+        (note,) = [result for result in turnover.qc if result.rule_id == "QC-066"]
+        assert note.severity == "info" and "MELT0002_pl01" in note.message
+
+    def test_a_clip_off_the_timeline_cannot_hold_back_one_on_it(self, tmp_path: Path) -> None:
+        """Turnover161: C2194 (not cut) and C2208 (cut) were both pl01, and C2208 was held (QC-011)."""
+        folder = tmp_path / GOOD_FOLDER
+        fixtures.make_turnover(folder, shots=2, frames=4)
+        rows_in = [("MELT0001_pl01", "MELT0001", "pl01"), ("MELT0002_pl01", "MELT0001", "pl01")]
+        fixtures.make_meta_csv(folder / "metadata.csv", rows_in)
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["MELT0001_pl01"], duration=4)
+        turnover, rows = scan.scan_turnover(folder, "t1")
+        batch = Batch(name="b", turnovers=[turnover], rows=rows)
+        qc.apply_batch_rules(batch)
+        assert [row.clip_name for row in batch.rows] == ["MELT0001_pl01"]
+        assert "QC-011" not in rules(batch.rows[0])
 
     def test_an_unnamed_event_inside_two_files_is_refused_on_both(self, tmp_path: Path) -> None:
         """Both fixture sequences start at 01:00:00:00, so a nameless event fits either."""
@@ -223,6 +236,7 @@ class TestScanTurnover:
         folder = tmp_path / GOOD_FOLDER
         fixtures.make_turnover(folder, shots=1, frames=4)
         fixtures.make_meta_csv(folder / "metadata.csv", [("GONE_pl01", "MELT0001", "pl01")])
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["GONE_pl01"], duration=4)
         _, rows = scan.scan_turnover(folder, "t1")
         assert "QC-012" in rules(rows[0])
         assert rows[0].media is None
@@ -637,6 +651,35 @@ class TestTheAmf:
         _, row = self.scanned(folder)
         assert row.grade is None
         assert [result.severity for result in row.qc if result.rule_id == "QC-075"] == ["info"]
+
+    def test_an_amf_from_the_still_preset_grades_its_clip(self, tmp_path: Path) -> None:
+        """Turnover161's AMFs carry no timestamp (`..._Timeline_C2195_4.amf`), and every one
+        was ignored with QC-075 while the clips were held by QC-046 (2026-11-11)."""
+        folder = self.folder(tmp_path)
+        path = self.amf(folder)
+        path.rename(path.with_name(path.name.replace("_2026-09-28_180306Z", "")))
+        turnover, row = self.scanned(folder)
+        assert row.grade is not None and not row.errors()
+        assert "QC-075" not in turnover_rules_of(turnover)
+
+    def test_a_folder_with_no_amf_says_so_once(self, tmp_path: Path) -> None:
+        folder = self.folder(tmp_path)
+        self.amf(folder).unlink()
+        turnover, _ = self.scanned(folder)
+        (note,) = [result for result in turnover.qc if result.rule_id == "QC-075"]
+        assert (note.severity, note.message) == ("info", scan.NO_AMF)
+
+    def test_two_amfs_naming_a_clip_none_at_its_place_hold_it(self, tmp_path: Path) -> None:
+        """It was a silent "ungraded": the two could be two exports, or a clip cut twice on a
+        timeline that has since changed, and either is a choice between grades."""
+        folder = self.folder(tmp_path)
+        self.amf(folder).unlink()
+        for event in (8, 9):
+            color_fixtures.make_amf(folder, event, "MELT0001_pl01")
+        _, row = self.scanned(folder)
+        (held,) = [result for result in row.qc if result.rule_id == "QC-075"]
+        assert held.severity == "error" and "2 AMFs name MELT0001_pl01" in held.message
+        assert row.grade is None and "QC-046" not in rules(row)
 
     def test_two_amfs_claiming_one_event_hold_it(self, tmp_path: Path) -> None:
         """The tool cannot tell which grade is Ben's."""
@@ -1190,3 +1233,58 @@ class TestReviewFindings:
         turnover, (row,) = self.scanned(folder)
         (said,) = [result for result in turnover.qc if result.rule_id == "QC-001"]
         assert "media could not be listed" in said.message and "QC-012" in rules(row)
+
+
+class TestTheReviewOf20261111:
+    """Three things the review of 2026-11-11 reproduced in the scan."""
+
+    SETTINGS = scan.ScanSettings(rules=fixtures.SMALL_RULES)
+
+    def test_a_timecode_miss_stays_a_red_row_and_is_not_dropped(self, tmp_path: Path) -> None:
+        """Only by name does no event mean "not on the timeline". By timecode it is a mismatch:
+        dropping the rows left a turnover that delivered nothing and said nothing."""
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=2, frames=4)
+        two = [("MELT0001_pl01", "MELT0001", "pl01"), ("MELT0002_pl01", "MELT0002", "pl01")]
+        fixtures.make_meta_csv(folder / "metadata.csv", two)
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["", ""], duration=4, source_start=0)
+        _, rows = scan.scan_turnover(folder, "t1", self.SETTINGS)
+        assert len(rows) == 2
+        assert all(any(r.rule_id == "QC-066" and r.severity == "error" for r in row.qc) for row in rows)
+
+    def test_three_charts_with_one_name_are_offered_different_numbers(self, tmp_path: Path) -> None:
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=3, frames=4)
+        charts = [(f"MELT000{n}_pl01", "MELT0001", "colorChart") for n in (1, 2, 3)]
+        fixtures.make_meta_csv(folder / "metadata.csv", charts)
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", [name for name, _, _ in charts], duration=4)
+        _, rows = scan.scan_turnover(folder, "t1", self.SETTINGS)
+        said = [
+            r.message for row in rows for r in row.qc if r.rule_id == "QC-072" and r.severity == "warning"
+        ]
+        assert [message.rsplit(" ", 1)[-1] for message in said] == ["colorChart02", "colorChart03"]
+
+    def test_an_amf_at_the_index_that_names_the_clip_beats_one_that_does_not(self, tmp_path: Path) -> None:
+        """Two exports in one folder: index 0 holds this clip's AMF and another clip's. The
+        one naming the clip grades it; it was a QC-075 error."""
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=2, frames=4)
+        other = next(folder.glob("*_MELT0002_pl01_1*.amf"))
+        (folder / "Old_export_MELT0002_pl01_0.amf").write_bytes(other.read_bytes())
+        _, rows = scan.scan_turnover(folder, "t1", self.SETTINGS)
+        first = next(row for row in rows if row.clip_name.startswith("MELT0001"))
+        assert first.grade is not None and "MELT0001_pl01_0" in first.grade.amf.name
+        assert not any(r.rule_id == "QC-075" and r.severity == "error" for r in first.qc)
+
+
+class TestFreeNames:
+    """`qc.free_names`, the one rule the scan, the Fix-it report and the CSV View suggest from."""
+
+    def row(self, kind: str, index: str, plate: str = "") -> ShotRow:
+        identity = naming.ShotIdentity("MELT0001", kind, index, plate)
+        return ShotRow(turnover_id="t1", clip_name=f"{kind}{index}.mov", identity=identity)
+
+    def test_above_the_highest_in_use(self) -> None:
+        rows = [self.row("cp", "02"), self.row("cp", "02"), self.row("cp", "04")]
+        assert qc.free_names(rows[0], rows, 2) == ["cp05", "cp06"]
+
+    def test_a_witness_cam_keeps_its_plate(self) -> None:
+        rows = [self.row("wit", "01", "pl02"), self.row("wit", "01", "pl02"), self.row("wit", "03", "pl01")]
+        assert qc.free_names(rows[0], rows) == ["pl02_wit02"]

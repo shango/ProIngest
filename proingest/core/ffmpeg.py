@@ -113,6 +113,10 @@ def resolve_tool(tool: str, override: Path | None = None) -> Path:
     override = override if override is not None else _OVERRIDE
     if override is not None:
         candidate = override / _platform_binary(tool) if override.is_dir() else override
+        if not override.is_dir() and override.stem.casefold() != tool:
+            # `ffmpeg` pasted in answers for `ffprobe` beside it: every probe ran ffmpeg,
+            # which refused ffprobe's options, and nothing scanned (review, 2026-11-11).
+            candidate = override.parent / _platform_binary(tool)
         if candidate.is_file():
             return candidate
         raise FFmpegNotFound(f"{tool} override {override} does not exist")
@@ -138,23 +142,31 @@ def command_line(command: Sequence[str]) -> str:
 
 
 def run(command: list[str], timeout: int = DEFAULT_TIMEOUT) -> subprocess.CompletedProcess[str]:
-    """Run a command, logging it verbatim first. Does not raise on a non-zero exit.
+    """Run a command, logging it verbatim first. Does not raise on a non-zero exit, nor on a
+    timeout, which comes back as exit -1 with the reason as its stderr: every caller turns a
+    failed exit into its own error (QC-014 for a probe), and a probe stalled on a slow mount
+    was a crash of the whole scan (review, 2026-11-11).
 
     The output is read as UTF-8, which is what ffmpeg writes on every platform, rather
     than in the locale's encoding: on Windows that is cp1252, and a non-ASCII name in
     ffprobe's JSON would come back garbled or not at all.
     """
     log.info("running: %s", command_line(command))
-    return subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-        creationflags=_NO_WINDOW,
-    )
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            creationflags=_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired:
+        said = f"timed out after {timeout} s"
+        log.warning("%s: %s", command[0], said)
+        return subprocess.CompletedProcess(command, -1, "", said)
 
 
 def probe_raw(path: Path, ffprobe: Path | None = None) -> dict[str, Any]:
@@ -571,7 +583,7 @@ def extract_audio_command(
         "-vn",
         "-map",
         "0:a:0",
-        *(["-af", _audio_fit(tempo, duration)] if duration is not None else []),
+        *(["-af", _audio_fit(tempo, duration, max(0.0, -skip))] if duration is not None else []),
         "-c:a",
         "pcm_s16le",
         "-f",
@@ -580,9 +592,12 @@ def extract_audio_command(
     ]
 
 
-def _audio_fit(tempo: float, duration: float) -> str:
-    """Speed the sound up to the picture's rate, then make it exactly `duration` long."""
+def _audio_fit(tempo: float, duration: float, delay: float = 0.0) -> str:
+    """Speed the sound up to the picture's rate, start it `delay` seconds late (a picture
+    extended before the cut a separate wav covers), then make it exactly `duration` long."""
     fit = f"apad,atrim=duration={duration:.6f}"
+    if delay > 0:
+        fit = f"adelay=delays={round(delay * 1000)}:all=1,{fit}"
     return fit if tempo == 1.0 else f"atempo={tempo:.9f},{fit}"
 
 
@@ -922,7 +937,7 @@ def encode_command(
             "-b:a",
             REFERENCE_AUDIO_BITRATE,
             "-af",
-            _audio_fit(audio_tempo, _seconds(written, rate)),
+            _audio_fit(audio_tempo, _seconds(written, rate), max(0.0, -audio_skip)),
             *audio_format,
         ]
     if timecode is not None:

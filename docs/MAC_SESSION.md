@@ -507,3 +507,26 @@ Treat it as a working session with the editor rather than a delivery.
   written. Run again and close the window during the stringout: it closes once the reports are
   written, with no crash report. Then force quit (Activity Monitor) mid render, reopen the batch:
   the files that landed show done, and Run finishes the rest at v01, not v02.
+- [ ] **The CSV View tab (2026-11-11).** Scan a turnover, open Details, CSV View: one line per
+  clip, six columns, problems in red or amber with a dot and a tooltip; Show all columns adds the
+  CSV's columns and scrolls sideways; the text is readable in the dark theme and nothing freezes
+  while a Drive folder is read. Scrolled sideways, File Name stays at the left, its rows level
+  with the rest down to the last (trackpad and scroll bar both). Delete an AMF in Finder and
+  press Refresh View: that clip's AMF turns red `missing` with no re-scan. With two turnovers in
+  the batch, ◀ and ▶ and the list page between them and move the shot list's selection, and the
+  list is readable in the dark theme. Re-export a turnover's CSV and press Refresh View: an amber
+  line says it has changed since the scan; Re-scan clears it.
+
+- [ ] **The polish pass (2026-11-11).** With macOS in Light mode as well as Dark: no light gray
+  anywhere (scroll bars, tooltips, the Log tab's level list, Settings' lists, a dialog). Run is
+  filled blue when it can run and grey when not. Settings' Render processes field has no arrows
+  and still steps with the arrow keys and the wheel. Hover a CSV View cell: the tooltip is dark.
+  The bands between the docks drag, and turn blue on hover.
+- [ ] **The review of 2026-11-11.** On a real turnover, the CSV View after Refresh View matches
+  the shot list line for line (it reads through the scan now); on a Drive folder it takes
+  about as long as a re-scan of that turnover the first time and is quick after. Switch
+  turnovers quickly while one reads: the table never shows one turnover under another's name.
+- [ ] **A bright EXR's reference movie (2026-11-11, left open by the user).** Turn over an EXR
+  plate with values above 1.0 (a CG or scene-linear EXR) and run it. In its reference mp4,
+  do the bright areas clip to white (expected) or go black (a bug: ffmpeg's scale zeroed
+  them on 6.1 in the review)? Note the ffmpeg version from About.

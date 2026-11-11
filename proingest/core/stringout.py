@@ -80,7 +80,7 @@ import numpy as np
 import numpy.typing as npt
 import PyOpenColorIO as ocio
 
-from proingest.core import clf, color, ffmpeg, frames, logsetup, media, naming, qc, resize, scan
+from proingest.core import atomic, clf, color, ffmpeg, frames, logsetup, media, naming, qc, resize, scan
 from proingest.core import exr as exr_module
 from proingest.core.models import (
     DEFAULT_WORKERS,
@@ -769,7 +769,7 @@ def render(
         problems = qc.check_stringout(temp, made.total, SIZE, RATE)
         if problems:
             raise StringoutError("; ".join(problems))
-        temp.replace(made.destination)
+        atomic.replace(temp, made.destination)
     finally:
         shutil.rmtree(parts, ignore_errors=True)
         temp.unlink(missing_ok=True)

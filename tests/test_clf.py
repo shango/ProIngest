@@ -21,6 +21,7 @@ from proingest.core.models import (
     FrameRate,
     Grade,
     GradeLook,
+    InOut,
     MediaInfo,
     ShotRow,
     SourceEncodingOrigin,
@@ -506,3 +507,59 @@ class TestMotionEffects:
         path.write_text(self.EDL + "M2   AX             024.0                00:00:06:04\n")
         frozen, normal = clf.read_final_edl(path, FrameRate(24))
         assert not frozen.retimed(FrameRate(24)) and not normal.retimed(FrameRate(24))
+
+
+class TestMidnight:
+    """A night shoot's clip that runs through midnight (review, 2026-11-11): its timecode
+    goes 23:59:59:23 then 00:00:00:00, and the cut is read on that one clock."""
+
+    DAY = 24 * 60 * 60 * 24
+
+    def media(self) -> MediaInfo:
+        start = self.DAY - 48  # 23:59:58:00
+        return MediaInfo(
+            path=Path("C001.mov"),
+            codec="prores",
+            pixel_format="yuv422p10le",
+            width=3840,
+            height=2160,
+            rate=RATE_24,
+            frame_count=240,
+            start_timecode=start,
+        )
+
+    def edl(self, tmp_path: Path, source: str) -> Path:
+        path = tmp_path / "t.edl"
+        path.write_text(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+            f"001  AX       V     C        {source} 01:00:00:00 01:00:01:00  \n"
+            "* FROM CLIP NAME: C001.mov\n"
+        )
+        return path
+
+    def test_a_cut_after_midnight_lands_where_it_is_in_the_file(self, tmp_path: Path) -> None:
+        (event,) = clf.read_final_edl(self.edl(tmp_path, "00:00:00:00 00:00:01:00"), RATE_24)
+        assert clf.approved_in_out(event, self.media()) == InOut(48, 71)
+
+    def test_an_event_through_midnight_is_kept(self, tmp_path: Path) -> None:
+        (event,) = clf.read_final_edl(self.edl(tmp_path, "23:59:59:12 00:00:00:12"), RATE_24)
+        assert event.duration == 24
+        assert clf.approved_in_out(event, self.media()) == InOut(36, 59)
+
+
+class TestAMotionEffectUnderADissolve:
+    """Review, 2026-11-11: the outgoing clip's M2 follows the incoming D event, and was read
+    as the incoming clip's retime."""
+
+    def test_an_m2_naming_another_reel_is_not_this_event_s(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+            "001  OUTREEL  V     C        00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+            "002  OUTREEL  V     C        00:00:20:00 00:00:20:00 01:00:10:00 01:00:10:00  \n"
+            "002  INREEL   V     D    024 00:00:30:00 00:00:40:00 01:00:10:00 01:00:20:00  \n"
+            "M2   OUTREEL        048.0                00:00:20:00\n"
+        )
+        events = clf.read_final_edl(path, RATE_24)
+        incoming = next(event for event in events if event.reel == "INREEL")
+        assert incoming.speed is None and not incoming.retimed(RATE_24)

@@ -74,8 +74,15 @@ survive a CDL export, is retired with it.
 
 Export an ACES Metadata File for every clip on the stringout timeline. Turnover097 was exported
 with Resolve's **`Dailies Request`** preset, and the tool notes that on each row (QC-078, info);
-**whichever preset arrives is used**. What the `VFX Request` preset writes differently is not yet
-verified. The Resolve menu path for the export is not recorded here yet.
+**whichever preset arrives is used**. Turnover161 (2026-11-11) was exported with the **`Still`**
+preset, which names the file `<project>_<timeline>_<clip>_<index>.amf` with no timestamp after the
+index (`META_EDITING_SHOT3012_Timeline_C2195_4.amf`) and carries the same pipeline; the tool reads
+both. What the `VFX Request` preset writes differently is not yet verified. The Resolve menu path
+for the export is not recorded here yet.
+
+Export the EDL, the metadata CSV, the AMFs and their CLFs together, from one timeline, and let the
+Drive finish syncing before a scan: turnover161 was scanned at 14:15 on 2026-11-10 with a new EDL
+beside it and no AMF at all, and every clip was held for want of a color space.
 
 Each AMF names, in pipeline order:
 

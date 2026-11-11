@@ -65,7 +65,7 @@ from proingest.ui.shot_model import (
     ShotListModel,
 )
 
-SECONDARY_COLOR = QColor("#5c626d")
+SECONDARY_COLOR = QColor("#868d9a")
 SECONDARY_SCALE = 0.85
 """The demoted line is smaller and dimmer, never hidden (section 2)."""
 
@@ -656,6 +656,21 @@ class ShotListView(QTreeView):
         self.setCurrentIndex(index)
         self.scrollTo(index)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def select_turnover(self, turnover: Turnover) -> None:
+        """Select a turnover's heading, for the CSV View tab's picker. The focus stays where
+        it is, on the picker; a search hiding the heading is cleared, as in `select_row`."""
+        position = next((i for i, t in enumerate(self.shot_model.batch.turnovers) if t is turnover), None)
+        if position is None:
+            return
+        source = self.shot_model.index(position, 0)
+        index = self.proxy.mapFromSource(source)
+        if not index.isValid():
+            self.filter_by("")
+            self.filter_cleared.emit()
+            index = self.proxy.mapFromSource(source)
+        self.setCurrentIndex(index)
+        self.scrollTo(index)
 
     def _clicked_status(self, index: QModelIndex) -> None:
         if index.column() != STATUS:

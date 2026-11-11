@@ -15,6 +15,7 @@ import logging
 import shutil
 from pathlib import Path
 
+from proingest.core import atomic
 from proingest.core.models import Batch, Deliverable
 
 log = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ def save(batch: Batch, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".part")
     temp.write_text(json.dumps(batch.to_dict(), indent=2), encoding="utf-8")
-    temp.replace(path)
+    atomic.replace(temp, path)
     return path
 
 

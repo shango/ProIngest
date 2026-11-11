@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from proingest.core import batchfile, scan
+from proingest.core import atomic, batchfile, scan
 from proingest.core.batchfile import BatchFileError
 from proingest.core.models import Batch, Deliverable, InOut, ShotRow, Turnover
 from tests.fixtures import media as fixtures
@@ -231,3 +231,33 @@ class TestTurnoverPersistence:
         saved = batchfile.save(batch, tmp_path / "b")
         restored = batchfile.load(saved).turnovers[0]
         assert restored.shooter == "Daniel Luckett", "the unnormalized name is kept (OQ-15)"
+
+
+class TestASaveRefusedByWindows:
+    """Review, 2026-11-11: a Drive sync hold on the batch file failed the save at once and
+    left a `.part` beside it; it now waits the hold out, as the render does."""
+
+    def test_a_brief_hold_is_waited_out(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0, 0.0))
+        real = Path.replace
+        refusals = iter([PermissionError("held by Drive")])
+
+        def held_once(self: Path, target: Path) -> Path:
+            for refusal in refusals:
+                raise refusal
+            return real(self, target)
+
+        monkeypatch.setattr(Path, "replace", held_once)
+        saved = batchfile.save(Batch(name="held"), tmp_path / "held.pibatch")
+        assert saved.is_file() and not list(tmp_path.glob("*.part"))
+
+    def test_a_hold_that_lasts_leaves_no_part(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0,))
+
+        def held(self: Path, target: Path) -> Path:
+            raise PermissionError("held by Drive")
+
+        monkeypatch.setattr(Path, "replace", held)
+        with pytest.raises(PermissionError):
+            batchfile.save(Batch(name="held"), tmp_path / "held.pibatch")
+        assert not list(tmp_path.glob("*.part"))

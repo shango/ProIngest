@@ -84,6 +84,7 @@ class TestScanCommand:
         folder = tmp_path / FOLDER
         fixtures.make_turnover(folder, shots=1, frames=4)
         fixtures.make_meta_csv(folder / "metadata.csv", [("GONE_pl01", "MELT0001", "pl01")])
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["GONE_pl01"], duration=4)
         assert main(["scan", str(folder)]) == 1
         assert "QC-012" in capsys.readouterr().out
 

@@ -117,7 +117,9 @@ RESOLVE_FIX_RULES = frozenset(
         "QC-065",  # the CSV's two Shot Type columns disagree
         "QC-066",  # no EDL event cuts this clip
         "QC-067",  # two EDL events claim one clip
+        "QC-068",  # a file on the timeline that the CSV does not list
         "QC-071",  # the ALE cannot name the EDL's events
+        "QC-072",  # two different files with one reference still's name
         "QC-073",  # a retime in the EDL
         "QC-075",  # the clip's AMF is missing or names another clip
         "QC-076",  # a CLF the AMF names is missing or changed

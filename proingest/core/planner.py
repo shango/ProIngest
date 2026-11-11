@@ -107,6 +107,10 @@ class DeliverableJob:
     source_color_range: str = ""
     """The media's own matrix and range tags, which the decode states explicitly (D17)."""
 
+    audio_start_frame: int | None = None
+    """Where a separate sound file starts, as a picture frame: the cut's In (`_Shot.audio_start`).
+    None for the picture's own track, which starts with the file."""
+
     source_start_frame: int = 0
     """First frame index of the media: the first sequence number, or 0 for a container.
 
@@ -226,6 +230,10 @@ class _Shot:
     audio: Path | None
     color: clf.ShotColor
     freeze: bool = False
+    audio_start: int | None = None
+    """The picture frame a separate sound file starts at: the cut's In on Ben's timeline,
+    since the wav covers only the cut (user, 2026-11-11). None when the sound is the
+    picture's own track, which covers the whole file."""
 
 
 def effective_identity(row: ShotRow, show_pattern: str = naming.DEFAULT_SHOW_PATTERN) -> ShotIdentity | None:
@@ -539,6 +547,7 @@ def _picture_job(shot: _Shot, kind: JobKind, res: Resolution) -> DeliverableJob:
         out_frame=shot.current.out_frame,
         source_is_sequence=shot.media.is_sequence,
         audio_source=shot.audio if kind == "ref_mp4" else None,
+        audio_start_frame=shot.audio_start if kind == "ref_mp4" else None,
         source_size=shot.media.resolution,
         rate=shot.media.rate,
         source_rate=shot.media.stated_rate or shot.media.rate,
@@ -597,6 +606,7 @@ def _audio_job(shot: _Shot) -> DeliverableJob | None:
         rate=shot.media.rate,
         source_rate=shot.media.stated_rate or shot.media.rate,
         source_start_frame=shot.media.start_frame,
+        audio_start_frame=shot.audio_start,
     )
 
 
@@ -635,6 +645,7 @@ def _shot(
         audio=_audio_source(row),
         color=shot_color,
         freeze=row.freeze,
+        audio_start=row.approved.in_frame if row.audio_path is not None and row.approved else None,
     )
 
 

@@ -31,7 +31,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.worksheet import Worksheet
 
 from proingest import __version__
-from proingest.core import ffmpeg, frames, naming, planner, qc
+from proingest.core import atomic, ffmpeg, frames, naming, planner, qc
 from proingest.core.models import Batch, Deliverable, MediaInfo, QCResult, ShotRow
 
 DATE_STAMP = "%Y%m%d"
@@ -507,6 +507,10 @@ def _save(book: Workbook, path: Path) -> Path:
     """Atomic, like every deliverable: a crash mid-save must not leave a finished-looking file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".part")
-    book.save(temp)
-    temp.replace(path)
+    try:
+        book.save(temp)
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise
+    atomic.replace(temp, path)
     return path

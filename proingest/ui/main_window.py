@@ -1,7 +1,7 @@
 """The main window: the frame every later chunk hangs its own surface on.
 
 UI_SPEC section 1 is the layout and this builds the whole of it that does not need a
-batch: the menu bar with its macOS roles, the toolbar, the bottom dock's three tabs,
+batch: the menu bar with its macOS roles, the toolbar, the bottom dock's four tabs,
 the status bar, and the empty state that section 10 specifies. **Every action exists
 from the start and the ones with nothing behind them yet are disabled**, each saying in
 one line which chunk enables it. A toolbar that grows buttons chunk by chunk hides the
@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 from proingest import __version__
-from proingest.core import batchfile, expiry, exports, fixit, logsetup, qc, scan
+from proingest.core import batchfile, expiry, exports, fixit, handover, logsetup, qc, scan
 from proingest.core import settings as core_settings
 from proingest.core.models import (
     DEFAULT_BATCH_NAME,
@@ -69,6 +69,7 @@ from proingest.ui.autosave import AutoSaver
 from proingest.ui.background import Background, Failure
 from proingest.ui.batch_bar import BatchBar
 from proingest.ui.deliverables import DeliverablesDock
+from proingest.ui.handover_view import LOADING, HandoverView, scanning_text
 from proingest.ui.issues import IssuesDock
 from proingest.ui.log_view import SAVE_TEXT, LogView
 from proingest.ui.metadata_pane import MetadataPane
@@ -103,7 +104,7 @@ BATCH_FILTER = "ProIngest batch (*.pibatch)"
 
 LOG_FILTER = "CSV file (*.csv)"
 
-BOTTOM_TABS = ("Issues", "Log", "Deliverables")
+BOTTOM_TABS = ("Issues", "Log", "Deliverables", "CSV View")
 
 SETTINGS_APPLIED = "Settings applied; the batch has been re-checked"
 
@@ -318,6 +319,10 @@ class MainWindow(QMainWindow):
                 toolbar.addAction(action)
         self.addToolBar(toolbar)
         self.toolbar = toolbar
+        # Run is what the rest of the toolbar prepares for, so it alone takes the accent.
+        run = toolbar.widgetForAction(self.action_run)
+        if run is not None:
+            run.setObjectName("toolbar_run")
         # `_update_state` writes these from then on, but it only runs once a batch has
         # been opened, and the first launch is the one where a greyed toolbar most needs
         # to say what it is waiting for (UI_SPEC section 10).
@@ -358,6 +363,19 @@ class MainWindow(QMainWindow):
         self.disk: Background = Background(self)
         """The window's own disk steps, off the UI thread: opening a batch, and checking
         what was dropped on it. Locks the batch like a scan (D15)."""
+        self.handover_reader: Background = Background(self)
+        """The CSV View tab's reads of a turnover folder. Not a lock: it reads the files and
+        writes nothing to the batch, so the batch stays editable while it runs."""
+        self._handovers: dict[str, handover.Handover] = {}
+        """Each turnover's handover by turnover id, for the open batch only (cleared by
+        `set_batch`), read once until something says it is stale (`_forget_handover`)."""
+        self._handover_epochs: dict[str, int] = {}
+        """Bumped per turnover each time its handover goes stale, so a read that started
+        before then is dropped when it lands rather than cached (review, 2026-11-11)."""
+        self._handover_last: str | None = None
+        """The turnover last shown, kept in view when a scan's model reset empties the
+        selection, rather than jumping to the batch's first."""
+        """Each turnover's handover by (batch, turnover id), read once until a scan of it."""
         self.scanner.scanned.connect(self._take_scanned)
         self.scanner.started_folder.connect(self._say_scanning)
         self.scanner.finished.connect(self._scan_finished)
@@ -402,6 +420,9 @@ class MainWindow(QMainWindow):
         """
         self.shot_model.set_batch(batch)
         self.shot_model.set_run(None)
+        self._handovers.clear()
+        self._handover_epochs.clear()
+        self._handover_last = None
         self.run_strip.clear()
         self.autosave.watch(batch, path)
         self._batch_path = path
@@ -411,6 +432,7 @@ class MainWindow(QMainWindow):
         self.show_results()
         self.pages.setCurrentIndex(1)
         self.update_state()
+        self.refresh_handover()
 
     @property
     def batch(self) -> Batch:
@@ -564,6 +586,10 @@ class MainWindow(QMainWindow):
         self.show_results()
         self.autosave.schedule()
         self.statusBar().showMessage(SETTINGS_APPLIED)
+        # The CSV View reads with the show pattern, so every turnover's read is stale.
+        for turnover in batch.turnovers:
+            self._forget_handover(turnover.turnover_id)
+        self.refresh_handover()
 
     def settings_dialog(self) -> SettingsDialog:
         """Built here so a test can hand back one it has already answered."""
@@ -876,17 +902,22 @@ class MainWindow(QMainWindow):
         """Hand the folders to the worker thread and show that something is happening."""
         if not folders:
             return
-        settings = scan.ScanSettings(
-            show_pattern=settings_form.show_pattern_of(self._settings),
-            path_map=dict(self._settings.path_map),
-            project_rate=self.batch.project_rate,
-            rules=qc.settings_for(self.batch),
-        )
+        settings = self._scan_settings()
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self._scanning_into = self.batch
         self.scanner.start(folders, settings, self.batch.probe_cache)
         self.update_state()
+        self.refresh_handover()
+
+    def _scan_settings(self) -> scan.ScanSettings:
+        """What a scan reads a folder with; the CSV View reads with the same."""
+        return scan.ScanSettings(
+            show_pattern=settings_form.show_pattern_of(self._settings),
+            path_map=dict(self._settings.path_map),
+            project_rate=self.batch.project_rate,
+            rules=qc.settings_for(self.batch),
+        )
 
     def _say_scanning(self, folder: Path) -> None:
         self.statusBar().showMessage(f"Scanning {folder.name}...")
@@ -928,9 +959,11 @@ class MainWindow(QMainWindow):
         batch.probe_cache.update(probe_cache)
         qc.apply_batch_rules(batch, qc.settings_for(batch))
         self.shot_model.set_batch(batch)
+        self._forget_handover(turnover.turnover_id)
         self.show_results()
         self.autosave.schedule()
         self.update_state()
+        self.refresh_handover()
 
     def _scan_finished(self) -> None:
         self._rescanning.clear()
@@ -941,6 +974,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"{len(self.batch.rows)} shots")
             qc.log_results(self.batch, "after the scan")
         self.update_state()
+        self.refresh_handover()
 
     # --- what is enabled, and what the centre shows -----------------------------------
 
@@ -977,6 +1011,7 @@ class MainWindow(QMainWindow):
         self.action_stop.setEnabled(self.run.stoppable)
         self._refresh_expiry_warning()
         self._refresh_tooltips(open_batch=open_batch, scanning=scanning, running=running)
+        self.handover_view.set_rescan_enabled(open_batch and not busy)
 
         if not open_batch:
             return
@@ -1270,7 +1305,16 @@ class MainWindow(QMainWindow):
         self.log_view.save_requested.connect(self.save_logs)
         self.deliverables = DeliverablesDock(tabs)
         self.deliverables.path_activated.connect(self.open_folder)
-        built = {"Issues": self.issues, "Log": self.log_view, "Deliverables": self.deliverables}
+        self.handover_view = HandoverView(tabs)
+        self.handover_view.refresh_requested.connect(self.reread_handover)
+        self.handover_view.turnover_picked.connect(self.pick_handover_turnover)
+        self.handover_view.rescan_requested.connect(self._rescan_handover_turnover)
+        built = {
+            "Issues": self.issues,
+            "Log": self.log_view,
+            "Deliverables": self.deliverables,
+            "CSV View": self.handover_view,
+        }
         for name in BOTTOM_TABS:
             tabs.addTab(built[name], name)
         dock.setWidget(tabs)
@@ -1284,6 +1328,107 @@ class MainWindow(QMainWindow):
         # edit can change it.
         self.shot_list.selectionModel().selectionChanged.connect(lambda *_: self._refresh_log_filter())
         self.shot_model.row_edited.connect(lambda _row: self._refresh_log_filter())
+        # The CSV View tab reads a folder, so only while it is the tab in view.
+        tabs.currentChanged.connect(lambda _index: self.refresh_handover())
+        self.shot_list.selectionModel().selectionChanged.connect(lambda *_: self.refresh_handover())
+
+    def refresh_handover(self) -> None:
+        """Show the handover of the turnover the selection is in, reading it if need be.
+
+        The selected header's turnover, else the first selected shot's, else the batch's
+        first. Read off the UI thread, once per turnover until it is scanned again; a
+        request while a read is going waits for it and then asks again.
+
+        Only a turnover whose scan is complete is shown (user, 2026-11-11): a turnover is
+        in the batch once its first scan is, and one being scanned again says so instead
+        of showing the read the scan is about to replace.
+        """
+        if self.bottom_tabs.currentWidget() is not self.handover_view:
+            return
+        turnover = self._turnover_in_view() if self._batch_open else None
+        turnovers = self.batch.turnovers if self._batch_open else []
+        self.handover_view.set_turnovers(
+            [fixit.turnover_name(t) for t in turnovers],
+            next((i for i, t in enumerate(turnovers) if t is turnover), -1),
+        )
+        if turnover is None:
+            self.handover_view.clear()
+            self.handover_view.set_turnover_in_view(False)
+            return
+        key = turnover.turnover_id
+        self._handover_last = key
+        if key in self._rescanning:
+            self.handover_view.clear(scanning_text(fixit.turnover_name(turnover)))
+            self.handover_view.set_turnover_in_view(False)
+            return
+        found = self._handovers.get(key)
+        if found is not None:
+            if self.handover_view.shown is not found:
+                self.handover_view.show_handover(found)
+            self.handover_view.set_turnover_in_view(True)
+            return
+        # Never the last turnover's table under this one's name, while a read is going.
+        self.handover_view.clear(LOADING)
+        self.handover_view.set_turnover_in_view(False)
+        if self.handover_reader.busy:
+            return  # `_took_handover` asks again when the read in flight is back
+        batch, epoch = self.batch, self._handover_epochs.get(key, 0)
+        folder, settings = turnover.folder, self._scan_settings()
+        # A copy, taken here on the UI thread: the read probes only what the batch has not.
+        cache = dict(batch.probe_cache)
+        scanned = (turnover.edl_digest, turnover.csv_digest)
+        self.handover_reader.run(
+            lambda: handover.build(folder, key, settings, cache, scanned),
+            lambda result: self._took_handover(batch, key, epoch, folder, result),
+        )
+
+    def pick_handover_turnover(self, position: int) -> None:
+        """The CSV View tab's picker: select that turnover's heading, which the tab follows."""
+        turnovers = self.batch.turnovers if self._batch_open else []
+        if 0 <= position < len(turnovers):
+            self.shot_list.select_turnover(turnovers[position])
+
+    def _rescan_handover_turnover(self) -> None:
+        """The changed-since-scan line's Re-scan: the turnover in view, edits carried over."""
+        turnover = self._turnover_in_view() if self._batch_open else None
+        if turnover is not None:
+            self.rescan([turnover])
+
+    def reread_handover(self) -> None:
+        """The CSV View tab's Refresh View: forget the turnover in view's handover and read it
+        from the folder again, without a scan (user, 2026-11-11). Pressed during another
+        turnover's read, it waits for that read and then reads this one."""
+        turnover = self._turnover_in_view() if self._batch_open else None
+        if turnover is None:
+            return
+        self._forget_handover(turnover.turnover_id)
+        self.refresh_handover()
+
+    def _forget_handover(self, turnover_id: str) -> None:
+        """Drop a turnover's handover, and any read of it still going."""
+        self._handovers.pop(turnover_id, None)
+        self._handover_epochs[turnover_id] = self._handover_epochs.get(turnover_id, 0) + 1
+
+    def _took_handover(self, batch: Batch, key: str, epoch: int, folder: Path, result: object) -> None:
+        """A read is back. Kept only if nothing made it stale meanwhile: another batch, a
+        scan of the turnover, Refresh View or a Settings Apply (review, 2026-11-11)."""
+        current = self._batch_open and self.batch is batch and self._handover_epochs.get(key, 0) == epoch
+        if current:
+            if isinstance(result, Failure):
+                result = handover.Handover(folder, problem=str(result.error))
+            assert isinstance(result, handover.Handover)
+            self._handovers[key] = result
+        self.refresh_handover()
+
+    def _turnover_in_view(self) -> Turnover | None:
+        turnover = self.shot_list.selected_turnover()
+        if turnover is not None:
+            return turnover
+        rows = self.shot_list.selected_rows()
+        # Nothing selected (a scan's model reset empties the selection): the one last shown.
+        wanted = rows[0].turnover_id if rows else self._handover_last
+        turnovers = self.batch.turnovers
+        return next((t for t in turnovers if t.turnover_id == wanted), turnovers[0] if turnovers else None)
 
     def _refresh_log_filter(self) -> None:
         """Tell the Log tab which shot "selected row only" means (FR-13).
@@ -1368,6 +1513,7 @@ class MainWindow(QMainWindow):
             return
         self.scanner.shutdown()
         self.disk.shutdown()
+        self.handover_reader.shutdown()
         self.run.shutdown()
         self.log_view.detach()
         self.save_window_state()

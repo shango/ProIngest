@@ -19,14 +19,14 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
-from dataclasses import dataclass, fields
+from collections.abc import Iterable
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
 import xxhash
 
-from proingest.core import clf, color, exr, ffmpeg, media, naming, planner
+from proingest.core import clf, color, exr, ffmpeg, media, naming
 from proingest.core.models import (
     Batch,
     Deliverable,
@@ -54,10 +54,6 @@ AUDIO_BIT_DEPTH = 16
 
 EXR_SUFFIX = ".exr"
 WAV_SUFFIX = ".wav"
-
-PICTURE_DELIVERABLES_PER_ROW = 4
-"""Raw and reference at both resolutions. `planner.PICTURE_DELIVERABLES`, for QC-063."""
-
 
 RETIRED_RULE_SETTINGS = frozenset({"allow_non_4k"})
 """Keys an older batch may carry that no longer do anything, read and ignored. Allow other
@@ -722,7 +718,7 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
     **An error on every row the tool transforms**, which is every plate as well as the
     aux still: the input transform is what gets the clip into ACES, so a missing one
     renders nothing. Info on a row that delivers nothing. Since 2026-09-28 the only
-    carrier is the AMF (`scan._Grades`), whose own problems are QC-075.
+    carrier is the AMF (`scan.Grades`), whose own problems are QC-075.
 
     **Silent with no AMF when QC-075 or QC-012 already says why** (user, 2026-10-06: "Too
     much noise"): no AMF matched, or no file to match, is one cause and one error, and
@@ -773,6 +769,27 @@ def identity_key(row: ShotRow) -> str | None:
     if row.identity.is_hdri and row.hdri_render is None:
         return None
     return f"{row.shot_code} {row.identity.elem}"
+
+
+def free_names(row: ShotRow, rows: Iterable[ShotRow], count: int = 1) -> list[str]:
+    """The next `count` unused numbers for a row's shot, kind and plate, as elements
+    (`cp03`, `pl01_wit02`): above the highest in use, so following the advice never makes
+    a new clash. The one rule the scan (QC-072), the Fix-it report (QC-011) and the CSV
+    View tab suggest from, so the three never name different numbers (review, 2026-11-11)."""
+    identity = row.identity
+    if identity is None:
+        return []
+    shot = (row.shot_code or identity.shot_code or "").casefold()
+    used = [
+        int(other.identity.index)
+        for other in rows
+        if other.identity is not None
+        and other.identity.index.isdigit()
+        and (other.shot_code or other.identity.shot_code or "").casefold() == shot
+        and (other.identity.kind, other.identity.plate) == (identity.kind, identity.plate)
+    ]
+    first = max(used, default=1) + 1
+    return [replace(identity, index=f"{number:02d}").elem for number in range(first, first + count)]
 
 
 def check_duplicate_name(row: ShotRow, counts: dict[str, int]) -> list[QCResult]:
@@ -950,7 +967,7 @@ OWNED_PREFLIGHT_RULES = frozenset(
         "QC-022",
         "QC-048",
         "QC-062",
-        "QC-063",
+        "QC-063",  # retired 2026-11-11, listed so one saved in an older batch is cleared
     }
 )
 """Rule IDs `preflight` produces, cleared before a re-run.
@@ -1062,84 +1079,10 @@ def _nearest_existing(path: Path) -> Path | None:
     return None
 
 
-def estimate_output_bytes(batch: Batch) -> int:
-    """A rough total for what a run will write, for QC-063 only.
-
-    Each row the run will render is charged its source's own bytes per frame once per
-    picture deliverable, which over-counts the two HD outputs and the compressed references
-    and under-counts nothing. A free space warning wants to be pessimistic.
-
-    **A sequence's `size` is its first frame's** (`media.index_directory`), so that is its
-    per-frame size, not a total to divide (review, 2026-11-08: dividing by the frame count
-    under-counted a plate by about its length).
-    """
-    held = planner.held_turnovers(batch)
-    total = 0
-    for row in batch.rows:
-        if row.media is None or not row.media.frame_count or not _will_render(row, held):
-            continue
-        per_frame = row.media.size if row.media.is_sequence else row.media.size / row.media.frame_count
-        duration = row.current.duration if row.current else row.media.frame_count
-        total += round(per_frame * duration) * PICTURE_DELIVERABLES_PER_ROW
-    return total
-
-
-def _will_render(row: ShotRow, held: set[str]) -> bool:
-    """Whether a run would write anything for this row, as `planner.plan_batch` decides it,
-    without the stat calls of its prior-state check (review, 2026-11-08). A skipped or held
-    row, a style frame and an HDRI with no pre-render write nothing (`plannable_identity`),
-    and nor does a row the last run completed (QC-061) or failed (waiting for a Re-scan).
-
-    Judged on the row's own identity rather than the Settings show pattern, which this does
-    not have: a shot code override the pattern would refuse is counted, which over-counts.
-    """
-    identity = row.identity
-    if row.turnover_id in held or row.skipped or planner.holding_errors(row) or identity is None:
-        return False
-    if identity.is_style_frame or is_style_frame(row):
-        return False
-    if identity.is_hdri:
-        return row.hdri_render is not None
-    if row.current is None:
-        return False
-    if row.rerun or not row.deliverables:
-        return True
-    statuses = {item.status for item in row.deliverables}
-    return "failed" not in statuses and not statuses <= planner.LANDED
-
-
-def check_free_space(batch: Batch) -> list[QCResult]:
-    """QC-063: less free space at the delivery root than the run is likely to need.
-
-    Measured against the nearest existing ancestor, for the same reason QC-062 is:
-    the root is usually about to be created and is on the same volume either way.
-    """
-    if batch.delivery_root is None:
-        return []
-    root = _nearest_existing(batch.delivery_root)
-    if root is None or not root.is_dir():
-        return []
-    needed = estimate_output_bytes(batch)
-    try:
-        free = shutil.disk_usage(root).free
-    except OSError as exc:
-        # A mount that will not say is a warning, not a crash out of pre-flight.
-        return [QCResult("QC-063", "warning", "batch", f"free space at {root} could not be read: {exc}")]
-    if free >= needed:
-        return []
-    return [
-        QCResult(
-            "QC-063",
-            "error",
-            "batch",
-            f"{free // 1_000_000} MB free at {batch.delivery_root} but the run is estimated at "
-            f"{needed // 1_000_000} MB",
-        )
-    ]
-
-
-RUN_STOPPING_RULES = frozenset({"QC-062", "QC-063"})
-"""The batch scope rules whose error stops a run: both are about the delivery root.
+RUN_STOPPING_RULES = frozenset({"QC-062"})
+"""The batch scope rule whose error stops a run: a delivery root that cannot be written.
+QC-063, too little free space, was the other until the user retired it (2026-11-11: "we
+don't need to qc this").
 
 Named rather than read off the scope, because QC-151 is batch scope too and must not stop
 one: it reports on names already delivered, only an Export or the next run's phase B
@@ -1148,7 +1091,7 @@ clears it, and refusing that run on it left a batch that could never run again."
 
 def must_fix(batch: Batch) -> list[tuple[str, QCResult]]:
     """What stops a run: only an error about the delivery root every turnover writes to
-    (QC-062, QC-063, `RUN_STOPPING_RULES`).
+    (QC-062, `RUN_STOPPING_RULES`).
 
     **Nothing else stops a batch or a turnover** (user, 2026-10-07). An error on a row holds
     that one shot back (`planner.holding_errors`) and every other shot renders; a turnover's
@@ -1292,8 +1235,6 @@ def preflight(batch: Batch, decoders: frozenset[str] | None = None) -> None:
             continue  # copied as it is, or not delivered, with no checks (user, 2026-10-07)
         row.qc.extend(check_source_codec(row, decoders))
         row.qc.extend(check_color_chain(row))
-    # Last, so the estimate leaves out what the checks above just held back (QC-069, QC-022).
-    batch.qc.extend(check_free_space(batch))
 
 
 # --- phase B: verifying what was written ------------------------------------------

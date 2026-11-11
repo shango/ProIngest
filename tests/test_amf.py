@@ -108,6 +108,18 @@ class TestReading:
         name = "Tool_Test2_turnover097_DailiesRequest_DALU0012_pl01_02_02_7_2026-09-28_180306Z.amf"
         assert amf.read(written(tmp_path, name=name)).index == 7
 
+    @pytest.mark.parametrize(
+        ("name", "index"),
+        [
+            ("META_EDITING_SHOT3012_Timeline_C2195_4.amf", 4),
+            ("META_EDITING_SHOT3012_Timeline_SHOT3012_pl01_HDRI_01_v_01_01_7.amf", 7),
+        ],
+    )
+    def test_the_still_preset_writes_the_index_last(self, tmp_path: Path, name: str, index: int) -> None:
+        """Resolve's `Still` preset writes no timestamp; turnover161's AMFs were all ignored
+        for it (2026-11-11)."""
+        assert amf.read(written(tmp_path, name=name)).index == index
+
     def test_a_name_with_no_index_says_so(self, tmp_path: Path) -> None:
         assert amf.read(written(tmp_path, name="C4261.amf")).index is None
 

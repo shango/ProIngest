@@ -49,9 +49,9 @@ STOPPING_STRINGOUT = "Stopping the stringout; the QC log and the tracker are sti
 STRINGOUT_STOPPED = "The stringout was stopped; nothing was written"
 
 MUST_FIX_TITLE = "The run cannot start"
-"""The popup Run opens when the delivery root cannot take the delivery: not writable, or too
-little space (QC-062, QC-063). The one thing that stops a run (user, 2026-10-07: "That's a
-blocker that requires a popup"); a shot's own error holds that shot back and nothing else."""
+"""The popup Run opens when the delivery root cannot be written (QC-062). The one thing
+that stops a run (user, 2026-10-07: "That's a blocker that requires a popup"); a shot's own
+error holds that shot back and nothing else."""
 
 MUST_FIX_SHOWN = 20
 """How many the dialog lists before it points at the Issues dock for the rest."""

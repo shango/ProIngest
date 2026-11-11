@@ -265,6 +265,24 @@ def _row_qc(file_name: str, shot: str, shot_type: str, kind: str | None, show_pa
     return []
 
 
+def table(path: Path) -> tuple[list[str], list[list[str]]]:
+    """The header and every non-blank row as written, each row padded to the header.
+
+    For the Handover tab, which shows every column the colorist exported rather than the
+    few `read` interprets. Raises `MetaCsvError` as `read` does.
+    """
+    try:
+        text = _decode(path.read_bytes())
+    except OSError as exc:
+        raise MetaCsvError(str(exc)) from exc
+    records = [row for row in csv.reader(io.StringIO(text)) if any(cell.strip() for cell in row)]
+    if not records:
+        raise MetaCsvError("the file is empty")
+    header = [cell.strip() for cell in records[0]]
+    width = len(header)
+    return header, [[cell.strip() for cell in row[:width]] + [""] * (width - len(row)) for row in records[1:]]
+
+
 def read(path: Path, show_pattern: str = naming.DEFAULT_SHOW_PATTERN) -> MetaCsv:
     """Read one metadata CSV.
 

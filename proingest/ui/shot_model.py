@@ -586,6 +586,13 @@ class ShotListModel(QAbstractItemModel):
     ) -> Any:
         if orientation is Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
             return COLUMNS[section].title
+        if (
+            orientation is Qt.Orientation.Horizontal
+            and role == Qt.ItemDataRole.TextAlignmentRole
+            and section in (IN, OUT, DURATION, MAX_AVAIL)
+        ):
+            # Over the numbers they head, which are right aligned so their digits line up.
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return None
 
     # --- what a cell says --------------------------------------------------------------

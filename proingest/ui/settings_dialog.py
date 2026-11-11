@@ -146,6 +146,9 @@ class SettingsDialog(QDialog):
         if field.kind == "int":
             spin = QSpinBox(self)
             spin.setRange(field.minimum, field.maximum)
+            # No stepper arrows: once the theme styles a spin box Qt draws its buttons
+            # without arrows. Typing, the wheel and the arrow keys still step it.
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             spin.setValue(int(value or 0))
             widget = spin
         elif field.kind == "resolution":

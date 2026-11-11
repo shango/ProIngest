@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMimeData, QModelIndex, QPoint, QPointF, Qt, QThread, QUrl
-from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QWidget,
 )
 
@@ -43,6 +44,7 @@ from proingest.ui import background as ui_background
 from proingest.ui import deliverables, paths
 from proingest.ui.background import Background, Inline
 from proingest.ui.batch_bar import NO_DELIVERY_ROOT
+from proingest.ui.handover_view import LOADING
 from proingest.ui.log_view import SAVE_TEXT
 from proingest.ui.main_window import (
     BOTTOM_TABS,
@@ -69,6 +71,7 @@ from proingest.ui.runner import RENDERING
 from proingest.ui.settings_dialog import SettingsDialog
 from proingest.ui.shot_list import CANCEL_RERUN_TEXT, RELOCATE_TEXT, RESCAN_TEXT, SKIP_TEXT, STRINGOUT_TEXT
 from proingest.ui.shot_model import IN, NOTES, PROGRESS, SHOT, DisplayMode, RowState
+from tests.fixtures import media as media_fixtures
 from tests.fixtures.batches import (
     batch,
     delivered,
@@ -80,6 +83,7 @@ from tests.fixtures.batches import (
     warn,
 )
 from tests.fixtures.names import identity_of
+from tests.test_handover import handover_folder
 from tests.test_runner import pump_until
 
 
@@ -115,6 +119,7 @@ class DrivenWindow(MainWindow):
         # next line; `tests/test_background.py` is where the thread itself is tested.
         self.run.background = Inline(self.run)
         self.disk = Inline(self)
+        self.handover_reader = Inline(self)
 
     def settings_dialog(self) -> SettingsDialog:
         dialog = super().settings_dialog()
@@ -242,6 +247,15 @@ class TestTheApplication:
         """A cosmetic file left out of a bundle must not be the reason the tool will not start."""
         monkeypatch.setattr(ui_app, "THEME_FILE", Path("/nowhere/theme.qss"))
         assert ui_app.theme() == ""
+
+    def test_the_palette_is_the_theme_s(self) -> None:
+        """Polish, 2026-11-11: what the stylesheet does not reach (a dialog Qt builds, a
+        spin box's arrows, scroll bars) takes the theme's colors, not a Mac's light mode."""
+        palette = ui_app.dark_palette()
+        assert palette.color(QPalette.ColorRole.Window).name() == "#0e0f12"
+        assert palette.color(QPalette.ColorRole.ToolTipBase).name() == "#1b1e23"
+        disabled = palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText)
+        assert disabled.name() == ui_app.DISABLED_TEXT
 
     def test_a_second_copy_finds_the_first_one_running(self, tmp_path: Path) -> None:
         """Windows starts a second ProIngest on a second double click, and two would
@@ -462,7 +476,7 @@ class TestTheLayout:
         window.action_new.setEnabled(True)
         assert button.isEnabled()
 
-    def test_the_bottom_dock_has_its_three_tabs(self, window: DrivenWindow) -> None:
+    def test_the_bottom_dock_has_its_tabs(self, window: DrivenWindow) -> None:
         names = [window.bottom_tabs.tabText(i) for i in range(window.bottom_tabs.count())]
         assert names == list(BOTTOM_TABS)
 
@@ -470,6 +484,7 @@ class TestTheLayout:
         assert window.bottom_tabs.widget(BOTTOM_TABS.index("Issues")) is window.issues
         assert window.bottom_tabs.widget(BOTTOM_TABS.index("Log")) is window.log_view
         assert window.bottom_tabs.widget(BOTTOM_TABS.index("Deliverables")) is window.deliverables
+        assert window.bottom_tabs.widget(BOTTOM_TABS.index("CSV View")) is window.handover_view
 
     def test_the_status_bar_progress_is_hidden_until_a_run(self, window: DrivenWindow) -> None:
         assert window.progress.isHidden()
@@ -2438,6 +2453,185 @@ class TestTheFixitLinkIsLocked:
         assert window.opened_pages == []
 
 
+class TestTheCsvViewTab:
+    """UI_SPEC section 6.4: the turnover's files, six columns collapsed, every CSV column on
+    request, read only while the tab is in view (user, 2026-11-11: "Please build option A")."""
+
+    def scanned(self, window: DrivenWindow, tmp_path: Path) -> Batch:
+        turnover, rows = scan.scan_turnover(
+            handover_folder(tmp_path), "t1", scan.ScanSettings(rules=media_fixtures.SMALL_RULES)
+        )
+        found = Batch(name="melt", turnovers=[turnover], rows=rows)
+        window.set_batch(found)
+        return found
+
+    def show(self, window: DrivenWindow) -> None:
+        window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+
+    def test_nothing_is_read_until_the_tab_is_shown(self, window: DrivenWindow, tmp_path: Path) -> None:
+        self.scanned(window, tmp_path)
+        assert window.handover_view.table.topLevelItemCount() == 0
+        self.show(window)
+        assert window.handover_view.table.topLevelItemCount() == 7
+
+    def test_collapsed_it_shows_six_columns_and_expanded_every_one(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        self.scanned(window, tmp_path)
+        self.show(window)
+        view = window.handover_view
+        table = view.table
+        visible = [
+            table.headerItem().text(c) for c in range(table.columnCount()) if not table.isColumnHidden(c)
+        ]
+        assert visible == ["File Name", "Shot", "Shot Type", "Timeline", "AMF", "CLF"]
+        view.toggle.click()
+        assert not any(table.isColumnHidden(c) for c in range(table.columnCount()))
+        assert view.toggle.text() == "Show 6 columns"
+        view.toggle.click()
+        assert table.isColumnHidden(6)
+
+    def test_a_problem_cell_says_why_in_its_tooltip(self, window: DrivenWindow, tmp_path: Path) -> None:
+        self.scanned(window, tmp_path)
+        self.show(window)
+        table = window.handover_view.table
+        count = table.topLevelItemCount()
+        items = [found for i in range(count) if (found := table.topLevelItem(i)) is not None]
+        (item,) = [found for found in items if found.text(0) == "MELT0002_pl01"]
+        assert item.text(2) == "cp02, twice"
+        assert item.toolTip(2).endswith("Make one cp03.")
+        assert item.foreground(2).color().name() == "#cf5a52"
+
+    def test_a_scan_reads_the_turnover_again(self, window: DrivenWindow, tmp_path: Path) -> None:
+        found = self.scanned(window, tmp_path)
+        self.show(window)
+        before = window.handover_view.shown
+        turnover = found.turnovers[0]
+        window._take_scanned(turnover, list(found.rows_for(turnover.turnover_id)), {})
+        assert window.handover_view.shown is not before
+
+    def test_refresh_view_reads_the_folder_again_without_a_scan(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        """User, 2026-11-11: a handover fixed on disk shows on Refresh View, not only after a re-scan."""
+        found = self.scanned(window, tmp_path)
+        self.show(window)
+        view = window.handover_view
+        assert view.refresh_button.isEnabled()
+        (found.turnovers[0].folder / "MELT0001_pl01_0_ClipGraph_CorrectorNode_1.clf").unlink()
+        assert view.shown is not None and view.shown.clips[0].clf.tone == "ok", "still what was read"
+        view.refresh_button.click()
+        assert view.shown is not None and view.shown.clips[0].clf.text == "missing"
+
+    def test_before_a_scan_it_asks_for_one(self, window: DrivenWindow) -> None:
+        """User, 2026-11-11: the CSV shows once a scan is complete; until then, this line."""
+        window.set_batch(Batch(name="empty"))
+        self.show(window)
+        view = window.handover_view
+        assert view.title.text() == "Run a scan on a turnover."
+        assert view.table.columnCount() == 0 and view.pinned.isHidden()
+        assert not view.refresh_button.isEnabled()
+
+    def test_a_turnover_being_scanned_again_says_so(self, window: DrivenWindow, tmp_path: Path) -> None:
+        found = self.scanned(window, tmp_path)
+        self.show(window)
+        turnover = found.turnovers[0]
+        window._rescanning[turnover.turnover_id] = (turnover, list(found.rows_for(turnover.turnover_id)))
+        window.refresh_handover()
+        view = window.handover_view
+        assert view.title.text().startswith("Scanning ") and view.shown is None
+        assert not view.refresh_button.isEnabled()
+        window._take_scanned(turnover, list(found.rows_for(turnover.turnover_id)), {})
+        assert window.handover_view.shown is not None, "read again once the scan is in"
+        assert view.refresh_button.isEnabled()
+
+    def test_file_name_stays_in_view_scrolled_sideways(self, window: DrivenWindow, tmp_path: Path) -> None:
+        """User, 2026-11-11: the name has to stay pinned across all the CSV's columns."""
+        self.scanned(window, tmp_path)
+        self.show(window)
+        view = window.handover_view
+        view.resize(700, 400)
+        view.show()
+        view.toggle.click()
+        table, pinned = view.table, view.pinned
+        assert not pinned.isHidden() and pinned.model() is table.model()
+        assert pinned.selectionModel() is table.selectionModel(), "one selection, two views"
+        shown = [c for c in range(table.columnCount()) if not pinned.isColumnHidden(c)]
+        assert shown == [0] and pinned.viewport().width() == table.columnWidth(0)
+        assert pinned.horizontalScrollBar().maximum() == 0, "no sideways scroll of its own"
+        table.horizontalScrollBar().setValue(table.horizontalScrollBar().maximum())
+        assert table.horizontalScrollBar().value() > 0
+        assert pinned.geometry().left() == table.frameWidth(), "it does not scroll with the table"
+        table.setColumnWidth(0, 300)
+        assert pinned.columnWidth(0) == 300 and pinned.width() == 300 + pinned.frameWidth()
+
+
+class TestTheCsvViewPicker:
+    """User, 2026-11-11: a batch of several turnovers is paged in the tab, and the tab says
+    when a folder has moved on from its scan."""
+
+    def two(self, window: DrivenWindow, tmp_path: Path) -> Batch:
+        turnovers, rows = [], []
+        for turnover_id in ("t1", "t2"):
+            turnover, found = scan.scan_turnover(handover_folder(tmp_path / turnover_id), turnover_id, READS)
+            turnovers.append(turnover)
+            rows.extend(found)
+        made = Batch(name="two", turnovers=turnovers, rows=rows)
+        window.set_batch(made)
+        window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+        return made
+
+    def test_it_lists_every_turnover_and_starts_at_the_first(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        self.two(window, tmp_path)
+        view = window.handover_view
+        assert view.turnovers.count() == 2 and view.turnovers.currentIndex() == 0
+        assert not view.previous.isEnabled() and view.next.isEnabled()
+
+    def test_next_selects_the_next_turnover_in_the_shot_list(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        made = self.two(window, tmp_path)
+        view = window.handover_view
+        view.next.click()
+        assert window.shot_list.selected_turnover() is made.turnovers[1]
+        assert view.turnovers.currentIndex() == 1 and view.shown is not None
+        assert view.shown.folder == made.turnovers[1].folder
+        assert view.previous.isEnabled() and not view.next.isEnabled()
+
+    def test_picking_from_the_list_does_the_same(self, window: DrivenWindow, tmp_path: Path) -> None:
+        made = self.two(window, tmp_path)
+        window.handover_view.turnovers.activated.emit(1)
+        assert window.shot_list.selected_turnover() is made.turnovers[1]
+
+    def test_selecting_in_the_shot_list_moves_the_picker(self, window: DrivenWindow, tmp_path: Path) -> None:
+        made = self.two(window, tmp_path)
+        window.shot_list.select_row(next(iter(made.rows_for("t2"))))
+        assert window.handover_view.turnovers.currentIndex() == 1
+
+    def test_no_turnovers_no_picker(self, window: DrivenWindow) -> None:
+        window.set_batch(Batch(name="empty"))
+        window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+        assert window.handover_view.turnovers.isHidden()
+
+    def test_a_csv_changed_on_disk_says_so_and_re_scan_scans_it(
+        self, window: DrivenWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        made = self.two(window, tmp_path)
+        view = window.handover_view
+        assert view.notice.isHidden()
+        folder = made.turnovers[0].folder
+        media_fixtures.make_meta_csv(folder / "metadata.csv", [("MELT0001_pl01", "MELT0001", "pl01")])
+        view.refresh_button.click()
+        assert not view.notice.isHidden()
+        assert view.notice_text.text().startswith("The metadata CSV has changed since the scan.")
+        rescanned: list[list[Turnover]] = []
+        monkeypatch.setattr(window, "rescan", rescanned.append)
+        view.rescan_button.click()
+        assert rescanned == [[made.turnovers[0]]]
+
+
 class TestOpeningOffTheUiThread:
     """Review, 2026-11-08 (E3): opening a batch stat'ed every deliverable, every turnover
     folder and both roots on the UI thread, which on a Drive mount froze the window."""
@@ -2584,3 +2778,132 @@ def edit(window: DrivenWindow, notes: str) -> None:
     proxy = window.shot_list.proxy
     index = proxy.index(0, NOTES, proxy.index(0, 0))
     assert proxy.setData(index, notes, Qt.ItemDataRole.EditRole)
+
+
+class TestThePolishPass:
+    """Polish, 2026-11-11: the toolbar's primary action, numeric headers over their numbers,
+    and Settings' number fields without the arrowless steppers the theme left them."""
+
+    def test_run_is_the_toolbar_s_accent(self, window: DrivenWindow) -> None:
+        run = window.toolbar.widgetForAction(window.action_run)
+        assert run is not None and run.objectName() == "toolbar_run"
+        assert "#toolbar_run" in ui_app.theme()
+
+    def test_numeric_headers_align_with_their_numbers(self, window: DrivenWindow) -> None:
+        model = window.shot_model
+        right = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        assert model.headerData(IN, Qt.Orientation.Horizontal, Qt.ItemDataRole.TextAlignmentRole) == right
+        assert model.headerData(SHOT, Qt.Orientation.Horizontal, Qt.ItemDataRole.TextAlignmentRole) is None
+
+    def test_settings_number_fields_have_no_steppers(self, window: DrivenWindow) -> None:
+        dialog = window.settings_dialog()
+        spins = dialog.findChildren(QSpinBox)
+        assert spins and all(spin.buttonSymbols() == QSpinBox.ButtonSymbols.NoButtons for spin in spins)
+
+
+READS = scan.ScanSettings(rules=media_fixtures.SMALL_RULES)
+
+
+class Held(Background):
+    """A reader that holds each read until the test lets it land, for the races below."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.pending: list[tuple[Callable[[], object], Callable[[object], None]]] = []
+
+    @property
+    def busy(self) -> bool:
+        return bool(self.pending)
+
+    def run(self, work: Callable[[], object], then: Callable[[object], None]) -> None:
+        assert not self.pending, "one read at a time"
+        self.pending.append((work, then))
+
+    def land(self) -> None:
+        work, then = self.pending.pop(0)
+        then(work())
+
+
+class TestCsvViewReadsInFlight:
+    """Review, 2026-11-11: a read that lands late must never show under another turnover's
+    name, and one made stale meanwhile (a scan, Refresh View) is dropped, not cached."""
+
+    def batch_of(self, window: DrivenWindow, tmp_path: Path, ids: tuple[str, ...]) -> Batch:
+        turnovers, rows = [], []
+        for turnover_id in ids:
+            turnover, found = scan.scan_turnover(handover_folder(tmp_path / turnover_id), turnover_id, READS)
+            turnovers.append(turnover)
+            rows.extend(found)
+        made = Batch(name="reads", turnovers=turnovers, rows=rows)
+        window.set_batch(made)
+        return made
+
+    def held(self, window: DrivenWindow) -> Held:
+        reader = Held(window)
+        window.handover_reader = reader
+        window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+        return reader
+
+    def test_a_turnover_waiting_for_a_read_shows_loading_not_the_last_one(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        made = self.batch_of(window, tmp_path, ("t1", "t2", "t3"))
+        reader = self.held(window)
+        reader.land()
+        window.shot_list.select_turnover(made.turnovers[1])  # t2's read starts
+        window.shot_list.select_turnover(made.turnovers[2])  # t3 waits for it
+        view = window.handover_view
+        assert view.shown is None and view.title.text() == LOADING
+        reader.land()  # t2's read lands and t3's starts
+        reader.land()
+        shown = window.handover_view.shown
+        assert shown is not None and shown.folder == made.turnovers[2].folder
+
+    def test_a_rescan_keeps_the_turnover_in_view(self, window: DrivenWindow, tmp_path: Path) -> None:
+        made = self.batch_of(window, tmp_path, ("t1", "t2"))
+        window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+        view = window.handover_view
+        view.next.click()
+        second = made.turnovers[1]
+        window._rescanning["t2"] = (second, list(made.rows_for("t2")))
+        turnover, rows = scan.scan_turnover(second.folder, "t2", READS)
+        window._take_scanned(turnover, rows, {})
+        window._scan_finished()
+        assert view.turnovers.currentIndex() == 1
+
+    def test_refresh_view_during_another_read_is_not_lost(self, window: DrivenWindow, tmp_path: Path) -> None:
+        made = self.batch_of(window, tmp_path, ("t1", "t2"))
+        reader = self.held(window)
+        reader.land()
+        view = window.handover_view
+        window.shot_list.select_turnover(made.turnovers[1])
+        window.shot_list.select_turnover(made.turnovers[0])  # cached, while t2 reads
+        before = view.shown
+        window.reread_handover()
+        reader.land()  # t2's read; then t1 is read again
+        reader.land()
+        assert view.shown is not None and view.shown is not before
+
+    def test_a_read_from_before_a_scan_is_dropped(self, window: DrivenWindow, tmp_path: Path) -> None:
+        made = self.batch_of(window, tmp_path, ("t1",))
+        reader = self.held(window)
+        first = made.turnovers[0]
+        media_fixtures.make_meta_csv(first.folder / "metadata.csv", [("MELT0001_pl01", "MELT0001", "pl01")])
+        window._rescanning["t1"] = (first, list(made.rows_for("t1")))
+        turnover, rows = scan.scan_turnover(first.folder, "t1", READS)
+        window._take_scanned(turnover, rows, {})
+        window._scan_finished()
+        reader.land()  # the read from before the scan: dropped, and read again
+        reader.land()
+        view = window.handover_view
+        assert view.notice.isHidden(), "no false changed-since-the-scan line"
+
+    def test_re_scan_greys_while_the_batch_is_locked(self, window: DrivenWindow, tmp_path: Path) -> None:
+        self.batch_of(window, tmp_path, ("t1",))
+        window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+        assert window.handover_view.rescan_button.isEnabled()
+        locked = Held(window)
+        locked.pending.append((lambda: None, lambda _result: None))  # a batch open in hand
+        window.disk = locked
+        window.update_state()
+        assert not window.handover_view.rescan_button.isEnabled()

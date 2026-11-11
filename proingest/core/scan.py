@@ -156,11 +156,18 @@ def scan_turnover(
     index = media_module.index_directory(folder)
     turnover.qc.extend(_unlisted(index))
     rows = [_build_row(entry, index, turnover_id, settings, cache) for entry in _fold_hdri_exrs(meta.rows)]
-    grades = _Grades.read(folder)
+    grades = Grades.read(folder)
     turnover.qc.extend(grades.qc)
-    turnover.qc.extend(_conform_all(rows, session, grades, settings.project_rate))
+    names = [*(entry.file_name for entry in meta.rows), *meta.ignored]
+    listed = {Path(name).stem.casefold() for name in names}
+    turnover.qc.extend(_conform_all(rows, session, grades, settings.project_rate, listed))
     rows, by_hand = _hand_delivered(rows)
     turnover.qc.extend(by_hand)
+    if session.events and all(event.clip_name for event in session.events):
+        # Only by name does no event mean "not on the timeline". With timecode, it is a
+        # mismatch between the EDL and the file, and stays a red row (review, 2026-11-11).
+        rows, off_timeline = _off_timeline(rows)
+        turnover.qc.extend(off_timeline)
     rows = _collapse(rows)
     for row in rows:
         # Only the plate has an associated audio clip (user, 2026-09-23).
@@ -223,10 +230,15 @@ def _handover_files(folder: Path, turnover: Turnover) -> tuple[Path, Path] | Non
         turnover.qc.append(QCResult("QC-001", "error", "turnover", f"{folder} could not be listed: {exc}"))
         return None
 
-    missing = [name for name, found in (("Ben's EDL", edls), ("his metadata CSV", csvs)) if not found]
+    missing = [name for name, found in (("the EDL", edls), ("the metadata CSV", csvs)) if not found]
     if missing:
         turnover.qc.append(
-            QCResult("QC-001", "error", "turnover", f"{' and '.join(missing)} is missing from {folder}")
+            QCResult(
+                "QC-001",
+                "error",
+                "turnover",
+                f"{' and '.join(missing)} {'are' if len(missing) > 1 else 'is'} missing from {folder}",
+            )
         )
         return None
 
@@ -527,7 +539,11 @@ def _named_events(folder: Path, events: list[clf.ConformEvent], turnover: Turnov
 
 
 def _conform_all(
-    rows: list[ShotRow], session: clf.ColorSession, grades: _Grades, rate: FrameRate
+    rows: list[ShotRow],
+    session: clf.ColorSession,
+    grades: Grades,
+    rate: FrameRate,
+    listed: set[str] | None = None,
 ) -> list[QCResult]:
     """Pair every row with its EDL event, and return what the turnover should hear.
 
@@ -538,7 +554,7 @@ def _conform_all(
     editor can see what arrived. An event no row claims is QC-068, for the record.
     """
     if session.events and all(event.clip_name for event in session.events):
-        return _conform_by_use(rows, session.events, grades, rate)
+        return _conform_by_use(rows, session.events, grades, rate, listed or set())
     found = [session.candidates(row) for row in rows]
     claims: dict[int, list[str]] = {}
     for row, events in zip(rows, found, strict=True):
@@ -599,7 +615,11 @@ def _conform_all(
 
 
 def _conform_by_use(
-    rows: list[ShotRow], events: list[clf.ConformEvent], grades: _Grades, rate: FrameRate
+    rows: list[ShotRow],
+    events: list[clf.ConformEvent],
+    grades: Grades,
+    rate: FrameRate,
+    listed: set[str],
 ) -> list[QCResult]:
     """Pair rows with events by name, one CSV row per use of a clip.
 
@@ -652,16 +672,46 @@ def _conform_by_use(
                 _conform(row, group[0], grades)
                 _refuse_retimes(row, group, rate)
 
-    unclaimed = [event.event_id for event in events if id(event) not in claimed]
-    if not unclaimed:
-        return []
+    left = [event for event in events if id(event) not in claimed]
+    unlisted = [event for event in left if _is_unlisted_file(event, listed)]
+    untyped = [event.event_id for event in left if not _is_unlisted_file(event, listed)]
+    results = _unlisted_clips(unlisted)
+    if untyped:
+        results.append(
+            QCResult(
+                "QC-068",
+                "info",
+                "turnover",
+                f"EDL events {', '.join(untyped)} cut clips the CSV gives no Shot Type or does not list",
+            )
+        )
+    return results
+
+
+def _is_unlisted_file(event: clf.ConformEvent, listed: set[str]) -> bool:
+    """A media file on the timeline that the metadata CSV has no row for at all.
+
+    By extension, because the CSV lists files and a generator or a title on the timeline
+    (`Text+`, `Solid Color`) is not one, and is nothing to deliver."""
+    return bool(Path(event.clip_name).suffix) and event.clip_stem.casefold() not in listed
+
+
+def _unlisted_clips(events: list[clf.ConformEvent]) -> list[QCResult]:
+    """QC-068, a warning per clip: turnover161's two HDRIs were cut on the timeline and
+    left out of the CSV export, and the info line saying so never reached the Fix-it report
+    (2026-11-11). Holds nothing, since nothing can be delivered without a row."""
+    by_clip: dict[str, list[str]] = {}
+    for event in events:
+        by_clip.setdefault(event.clip_name, []).append(event.event_id)
     return [
         QCResult(
             "QC-068",
-            "info",
+            "warning",
             "turnover",
-            f"EDL events {', '.join(unclaimed)} cut clips the CSV gives no Shot Type or does not list",
+            f"{name} is on the timeline (EDL event{'s' if len(ids) > 1 else ''} {', '.join(ids)}) but "
+            "not in the metadata CSV, so it is not delivered",
         )
+        for name, ids in by_clip.items()
     ]
 
 
@@ -685,6 +735,32 @@ def _refuse_retimes(row: ShotRow, events: list[clf.ConformEvent], rate: FrameRat
             )
 
 
+def _off_timeline(rows: list[ShotRow]) -> tuple[list[ShotRow], list[QCResult]]:
+    """The CSV rows with a Shot Type that no EDL event cuts, left out and said once (QC-066).
+
+    User, 2026-11-11, of turnover161's C2194: "If so, ignore it." A clip in the folder that is
+    not on the timeline has nothing to deliver. Held red as a row it blocked nothing of its own
+    but its `pl01` held back C2208, the take on the timeline (QC-011), and its whole length
+    was measured as if it were cut (QC-034, QC-089).
+    """
+    dropped = [
+        row
+        for row in rows
+        if not qc.is_hdri(row)  # a pre-render is kept with its error by `_hand_delivered`
+        and any(result.rule_id == "QC-066" for result in row.qc)
+    ]
+    if not dropped:
+        return rows, []
+    names = ", ".join(row.clip_name for row in dropped)
+    note = QCResult(
+        "QC-066",
+        "info",
+        "turnover",
+        f"no EDL event cuts {names}, so {'it is' if len(dropped) == 1 else 'they are'} not delivered",
+    )
+    return [row for row in rows if all(row is not gone for gone in dropped)], [note]
+
+
 def _collapse(rows: list[ShotRow]) -> list[ShotRow]:
     """One row per thing delivered, in timeline order of first use (user, 2026-09-23).
 
@@ -695,6 +771,7 @@ def _collapse(rows: list[ShotRow]) -> list[ShotRow]:
     kept says so (QC-072). A row that did not conform is never folded: its error has to show.
     """
     kept: dict[tuple[object, ...], ShotRow] = {}
+    others: dict[tuple[object, ...], int] = {}
     result: list[ShotRow] = []
     for row in sorted(rows, key=lambda row: (row.approved is None, row.record_in)):
         key = _delivers(row)
@@ -704,16 +781,37 @@ def _collapse(rows: list[ShotRow]) -> list[ShotRow]:
             result.append(row)
             continue
         first = kept[key]
-        first.qc.append(
-            QCResult(
-                "QC-072",
-                "info",
-                "row",
-                f"{row.clip_name} is also cut at {_frames_text(row)}; delivered once, from its first use",
-            )
-        )
+        folded = _folded(first, row, rows, others.get(key, 0))
+        if folded.severity == "warning":
+            others[key] = others.get(key, 0) + 1
+        first.qc.append(folded)
     order = {id(row): index for index, row in enumerate(rows)}
     return sorted(result, key=lambda row: order[id(row)])
+
+
+def _folded(first: ShotRow, row: ShotRow, rows: list[ShotRow], earlier: int = 0) -> QCResult:
+    """QC-072 on the row kept. Info for one clip cut twice; a warning when two different files
+    carry one reference still's name, because then one of them is not delivered: turnover161's
+    C2189 and C2201 were both a bare `colorChart`, told apart only in the Angle column, which
+    the tool does not read (2026-11-11). `earlier` other files already folded into `first`
+    have been offered the numbers before this one's, so three charts get 02 and 03."""
+    if Path(row.clip_name).stem.casefold() == Path(first.clip_name).stem.casefold():
+        return QCResult(
+            "QC-072",
+            "info",
+            "row",
+            f"{row.clip_name} is also cut at {_frames_text(row)}; delivered once, from its first use",
+        )
+    assert first.identity is not None  # `_delivers` keys only rows with an identity
+    spare = qc.free_names(first, rows, earlier + 1)[-1]
+    return QCResult(
+        "QC-072",
+        "warning",
+        "row",
+        f"{first.clip_name} and {row.clip_name} are both {first.identity.shot_code} "
+        f"{first.identity.elem}; only {first.clip_name} is delivered. If they differ, make "
+        f"{row.clip_name} {spare}",
+    )
 
 
 def _frames_text(row: ShotRow) -> str:
@@ -735,7 +833,7 @@ def _delivers(row: ShotRow) -> tuple[object, ...] | None:
     return ("same", Path(row.clip_name).stem.casefold(), row.identity.kind, row.identity.index, row.current)
 
 
-def _conform(row: ShotRow, event: clf.ConformEvent, grades: _Grades) -> None:
+def _conform(row: ShotRow, event: clf.ConformEvent, grades: Grades) -> None:
     """The approved cut off this row's one EDL event, and the color off that event's AMF."""
 
     row.record_in, row.record_out = event.record_in, event.record_out
@@ -1010,15 +1108,21 @@ def carry_over(old: Turnover, old_rows: list[ShotRow], new: Turnover, new_rows: 
         )
 
 
+NO_AMF = "the turnover folder holds no AMF, so no clip in it has a grade"
+"""Said once on the turnover, so the Fix-it report can say why every clip lacks a color
+space (turnover161 at 14:15 on 2026-11-10: a new EDL had arrived and its AMFs had not)."""
+
+
 @dataclass
-class _Grades:
+class Grades:
     """The turnover's AMFs by the timeline index each grades (`core/amf.py`), read once.
 
     An AMF that will not parse, or whose name carries no timeline index, is reported on
     the turnover and matches nothing; two AMFs claiming one event are reported on that
     event's row rather than chosen between. When no AMF at an event's index names its
     clip, the one AMF that does grades it instead: turnover135's only AMF,
-    exported on its own, is numbered 0 and names the sixth clip (2026-10-06).
+    exported on its own, is numbered 0 and names the sixth clip (2026-10-06). Two or more
+    that do are reported on the row the same way.
     """
 
     folder: Path
@@ -1026,7 +1130,7 @@ class _Grades:
     qc: list[QCResult] = field(default_factory=list)
 
     @classmethod
-    def read(cls, folder: Path) -> _Grades:
+    def read(cls, folder: Path) -> Grades:
         grades = cls(folder)
         try:
             # By suffix in any case, as the EDL, CSV and ALE are (F27): `glob` is case
@@ -1037,6 +1141,8 @@ class _Grades:
                 QCResult("QC-075", "warning", "turnover", f"{folder} could not be listed: {exc}")
             )
             return grades
+        if not paths:
+            grades.qc.append(QCResult("QC-075", "info", "turnover", NO_AMF))
         for path in paths:
             try:
                 found = amf.read(path)
@@ -1057,37 +1163,60 @@ class _Grades:
             grades.by_index.setdefault(found.index, []).append(found)
         return grades
 
-    def attach(self, row: ShotRow, event: clf.ConformEvent) -> None:
-        """This row's grade from its event's AMF, and what is wrong with it on the row."""
+    def match(self, clip_name: str, event: clf.ConformEvent) -> tuple[amf.Amf | None, QCResult | None]:
+        """The AMF that grades this clip at this event, and what is wrong when there is none.
+
+        The one pairing rule, which the scan and the CSV View tab both ask (`core/handover.py`),
+        so the two cannot disagree about a clip's grade. None and no finding is a clip with no
+        AMF at all: ungraded in Resolve (user, 2026-10-07), which QC-009 says.
+        """
         found = self.by_index.get(event.position, [])
-        if not any(item.names(row.clip_name) for item in found):
-            named = [item for items in self.by_index.values() for item in items if item.names(row.clip_name)]
-            found = named if len(named) == 1 else found
-        if not found:
-            return  # ungraded in Resolve (user, 2026-10-07): QC-009 says so
-        if len(found) > 1:
-            names = ", ".join(item.path.name for item in found)
-            row.qc.append(
-                QCResult(
+        if not any(item.names(clip_name) for item in found):
+            named = [item for items in self.by_index.values() for item in items if item.names(clip_name)]
+            if len(named) > 1:
+                # Two exports in one folder, or a clip cut twice on a timeline that has since
+                # moved: either is a choice between grades, and it was a silent "ungraded".
+                names = ", ".join(item.path.name for item in named)
+                return None, QCResult(
                     "QC-075",
                     "error",
                     "row",
-                    f"EDL event {event.event_id} ({row.clip_name}): two or more AMFs claim it ({names}), "
-                    "so the tool cannot tell which grade is Ben's",
+                    f"{len(named)} AMFs name {clip_name} ({names}) and none is at its place on "
+                    f"the timeline (EDL event {event.event_id}), so the tool cannot tell which grade "
+                    "is Ben's",
                 )
+            found = named or found
+        else:
+            # Two exports in one folder: the one at this index that names the clip is its.
+            found = [item for item in found if item.names(clip_name)]
+        if not found:
+            return None, None
+        if len(found) > 1:
+            names = ", ".join(item.path.name for item in found)
+            return None, QCResult(
+                "QC-075",
+                "error",
+                "row",
+                f"EDL event {event.event_id} ({clip_name}): two or more AMFs claim it ({names}), "
+                "so the tool cannot tell which grade is Ben's",
             )
-            return
         (match,) = found
-        if not match.names(row.clip_name):
-            row.qc.append(
-                QCResult(
-                    "QC-075",
-                    "info",
-                    "row",
-                    f"{match.path.name} grades video clip {event.position + 1} of the EDL (event "
-                    f"{event.event_id}) but names {match.clip_file}, not {row.clip_name}; read as ungraded",
-                )
+        if not match.names(clip_name):
+            return None, QCResult(
+                "QC-075",
+                "info",
+                "row",
+                f"{match.path.name} grades video clip {event.position + 1} of the EDL (event "
+                f"{event.event_id}) but names {match.clip_file}, not {clip_name}; read as ungraded",
             )
+        return match, None
+
+    def attach(self, row: ShotRow, event: clf.ConformEvent) -> None:
+        """This row's grade from its event's AMF, and what is wrong with it on the row."""
+        match, finding = self.match(row.clip_name, event)
+        if finding is not None:
+            row.qc.append(finding)
+        if match is None:
             return
         row.grade, findings = _grade_of(match, self.folder)
         row.qc.extend(findings)
@@ -1174,7 +1303,7 @@ def _cdl_finding(found: amf.Amf, cdl: amf.AmfCdl, looks: list[GradeLook], names_
     """The CLF is the grade; the AMF's own CDL stands in only when it names none (user,
     2026-10-05), applied in the working space it states, and the row says so (QC-082)."""
     if names_a_clf:
-        return _ignored(found, "its CDL, since a CLF carries the grade,")
+        return _ignored(found, "its CDL (the CLF is the grade)")
     working = amf.color_space_for(cdl.working) if cdl.working else None
     if working is None:
         return _ignored(

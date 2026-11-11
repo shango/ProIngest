@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from proingest import __version__
-from proingest.core import exports, frames, models, naming, planner, qc
+from proingest.core import exports, frames, models, naming, planner, qc, scan
 from proingest.core.models import Batch, QCResult, ShotRow, Turnover
 
 Where = Literal["resolve", "folder", "look"]
@@ -60,236 +60,173 @@ ADVICE: dict[str, Advice] = {
     "QC-001": Advice(
         "resolve",
         "The EDL or the metadata CSV is missing.",
-        "Every turnover folder needs both, exported from the timeline: the EDL (the cut) and the "
-        "metadata CSV (which clip belongs to which shot). Please export the missing one into the folder.",
+        "Export both from the timeline into the turnover folder.",
         "message",
     ),
     "QC-002": Advice(
         "resolve",
         "The EDL or the metadata CSV cannot be read.",
-        "The file is damaged or is not the usual export. Please export it again from the timeline.",
+        "Export it again from the timeline.",
         "message",
     ),
     "QC-004": Advice(
         "resolve",
         "The EDL or the metadata CSV is empty.",
-        "Please export it again from the timeline with the clips on it.",
+        "Export it again from the timeline, with the clips on it.",
         "message",
     ),
     "QC-010": Advice(
         "resolve",
         "A clip's Shot or Shot Type cannot be used.",
-        "The Shot needs to look like SECA0012, and the Shot Type has to be one the tool delivers: "
+        "Shot looks like SECA0012. Shot Type is one of: "
         + ", ".join(_shot_type_example(t) for t in naming.CLIP_TYPES)
-        + ", HDRI01, LDRI01, styleFrame, avidRef01, meas01 or recon01. Please correct it in the clip's "
-        "metadata.",
+        + ", HDRI01, LDRI01, styleFrame, avidRef01, meas01, recon01. Correct it in the clip's metadata.",
         "message",
     ),
     "QC-011": Advice(
         "resolve",
-        "Two clips would be delivered under the same name.",
-        "They have the same Shot and Shot Type. Please give one of them the next number (pl02 instead "
-        "of pl01, for example).",
+        "Two clips have the same Shot Type number.",
+        "Both would deliver under one name. Renumber as below.",
         "message",
     ),
     "QC-033": Advice(
-        "look",
-        "A plate is shorter than usual.",
-        "It was delivered as cut. Fine if intended.",
-        "message",
+        "look", "A plate is shorter than usual.", "Delivered as cut. Fine if intended.", "message"
     ),
     "QC-034": Advice(
-        "look",
-        "A plate is longer than usual.",
-        "It was delivered as cut. Fine if intended.",
-        "message",
+        "look", "A plate is longer than usual.", "Delivered as cut. Fine if intended.", "message"
     ),
-    "QC-089": Advice(
+    "QC-089": Advice("look", "An EXR shot is over the frame limit.", "Delivered as cut.", "message"),
+    "QC-020": Advice(
         "look",
-        "An EXR shot is over the frame limit.",
-        "It was delivered as cut.",
+        "A plate is 8 bit or 4:2:0.",
+        "Delivered, but color edges may band. Supply a 10 bit 4:2:2 version if there is one.",
         "message",
     ),
     "QC-046": Advice(
         "resolve",
-        "Nothing says what color space a clip was recorded in.",
-        "Without it the tool cannot convert the clip, so it holds the clip back. Each clip below says "
-        "what the tool found. Please set its input color space in Resolve and export its AMF (or the "
-        "metadata) again.",
+        "A clip has no input color space.",
+        "Held back: the tool cannot convert it. Set its input color space in Resolve and export its "
+        "AMF again.",
         "message",
     ),
     "QC-047": Advice(
         "resolve",
-        "A clip's input color space is one the tool does not know.",
-        "This is the color space Resolve reads the camera footage as, not its grade. Each clip below "
-        "says which of the exported files gave it. Please check the clip's input color space in "
-        "Resolve. If it is right, let the editor know which camera this is.",
+        "A clip's input color space is unknown to the tool.",
+        "Check it in Resolve. If it is right, tell the editor which camera this is.",
         "message",
     ),
     "QC-065": Advice(
         "resolve",
-        "The two Shot Type columns in the metadata disagree.",
-        "The metadata has two Shot Type columns and they say different things for this clip. Please "
-        "make them match.",
+        "The two Shot Type columns disagree.",
+        "Make them match in the clip's metadata.",
     ),
     "QC-066": Advice(
         "resolve",
         "A clip with a Shot Type is not in the cut.",
-        "The metadata gives it a Shot and Shot Type, but no event in the EDL uses it. Please put it on "
-        "the timeline, or clear its Shot Type if it is not meant to be delivered.",
+        "Put it on the timeline, or clear its Shot Type.",
     ),
     "QC-067": Advice(
         "resolve",
-        "The tool cannot tell which cut belongs to which clip.",
-        "Each clip below names the EDL events involved. Please make sure each clip is used once on the "
-        "timeline, and that no two clips share the same timecode.",
+        "The tool cannot tell which cut is which clip.",
+        "Use each clip once per range, and no two clips at one timecode.",
+        "message",
+    ),
+    "QC-068": Advice(
+        "resolve",
+        "A clip on the timeline is not in the metadata CSV.",
+        "Not delivered. Add it to the metadata export with a Shot and Shot Type (HDRI for an HDRI).",
+    ),
+    "QC-072": Advice(
+        "resolve",
+        "Two different clips have the same still name.",
+        "Only one is delivered. If they differ, renumber as below.",
         "message",
     ),
     "QC-071": Advice(
         "resolve",
         "The ALE does not match the EDL.",
-        "Please export the ALE again from the same timeline, or take it out of the folder.",
+        "Export the ALE again from the same timeline, or remove it.",
     ),
     "QC-073": Advice(
         "look",
-        "A clip is sped up, slowed down or reversed.",
-        "It was delivered at normal speed, as VFX plates are. Fine if intended.",
+        "A clip is retimed or reversed.",
+        "Delivered at normal speed. Fine if intended.",
         "message",
     ),
     "QC-075": Advice(
         "resolve",
-        "A color file (AMF) cannot be used.",
-        "Each line below names the AMF and why. Where two AMFs claim one clip the tool cannot tell which "
-        "grade is right, so it holds that clip back. Please export the AMFs again from the timeline, one "
-        "per clip.",
+        "An AMF cannot be used.",
+        "Export the AMFs again from the timeline, one per clip.",
         "message",
     ),
     "QC-076": Advice(
         "resolve",
-        "A grade file (CLF) that an AMF names cannot be used.",
-        "Each clip below names the AMF, the CLF, and whether the CLF is missing or was changed after "
-        "export. Please export the clip's AMF and CLFs again, together.",
+        "A CLF an AMF names is missing or changed.",
+        "Export the clip's AMF and CLF again, together.",
         "message",
     ),
     "QC-077": Advice(
         "resolve",
-        "Part of a clip's grade will be left out.",
-        "The AMF carries a look the tool does not apply; only the main grade (the CLF) is used. Please "
-        "check the shot still looks right without it.",
+        "Part of a clip's AMF is not applied.",
+        "Only the CLF is used. Check the shot still looks right.",
         "message",
     ),
     "QC-079": Advice(
         "look",
-        "A clip's color file (AMF) names a viewing setup the tool does not know.",
-        "Its reference movies were made for a standard Rec.709 screen instead. Please check the "
-        "project's output color space.",
+        "An AMF names an unknown viewing setup.",
+        "References were made for Rec.709. Check the project's output color space.",
         "message",
     ),
     "QC-082": Advice(
         "resolve",
-        "A clip is missing a CLF file.",
-        "Defaulting to the CDL in its AMF for color.",
+        "A clip's AMF names no CLF.",
+        "Its CDL was used as the grade. Fine for primaries only; otherwise export its CLF.",
     ),
     "QC-012": Advice(
         "folder",
         "A clip is not in the turnover folder.",
-        "The metadata lists it, but no file with that name is in the folder. Please copy it in, or put "
-        "the camera original on the timeline instead.",
+        "Copy it in, or relink the timeline to the camera original.",
     ),
-    "QC-013": Advice(
-        "folder",
-        "Two files in the folder match one clip.",
-        "There is more than one file with this name. Please remove the extra copy.",
-        "message",
-    ),
-    "QC-014": Advice(
-        "folder",
-        "A file in the folder cannot be opened.",
-        "Each file below gives the reason the tool got. A damaged or partly copied file is the usual "
-        "cause; please copy it into the folder again.",
-        "message",
-    ),
-    "QC-015": Advice(
-        "folder",
-        "An image sequence has missing frames.",
-        "Please copy the sequence into the folder again.",
-        "message",
-    ),
+    "QC-013": Advice("folder", "Two files match one clip.", "Remove the extra copy.", "message"),
+    "QC-014": Advice("folder", "A file cannot be opened.", "Copy it into the folder again.", "message"),
+    "QC-015": Advice("folder", "An image sequence has missing frames.", "Copy it in again.", "message"),
     "QC-083": Advice(
         "folder",
-        "An HDRI's or LDRI's render is missing.",
-        "The timeline's HDRI or LDRI render is not in the turnover folder, so the stringout cannot show "
-        "it and no mp4 of it is delivered. It was probably rendered into another folder, or the "
-        "timeline event points at a file in another folder. Please render it into the turnover "
-        "folder and relink the timeline event to it.",
+        "An HDRI or LDRI render is missing.",
+        "Render it into the turnover folder and relink the timeline event to it.",
         "message",
     ),
-    "QC-022": Advice(
-        "folder",
-        "A clip is in a format the tool cannot read.",
-        "Camera RAW and some other formats are not supported. Please supply the clip as ProRes.",
-        "message",
-    ),
-    "QC-023": Advice(
-        "look",
-        "A clip is not UHD (3840 x 2160).",
-        "It was delivered fitted to UHD. Please check the clip's resolution.",
-        "message",
-    ),
-    "QC-026": Advice(
-        "look",
-        "A clip is not 24 frames per second.",
-        "It was delivered at 24 fps, frame for frame. Please check its frame rate.",
-        "message",
-    ),
+    "QC-022": Advice("folder", "A clip's format cannot be read.", "Supply it as ProRes.", "message"),
+    "QC-023": Advice("look", "A clip is not UHD (3840 x 2160).", "Delivered fitted to UHD.", "message"),
+    "QC-026": Advice("look", "A clip is not 24 fps.", "Delivered at 24 fps, frame for frame.", "message"),
     "QC-027": Advice(
-        "look",
-        "A clip has drop-frame timecode.",
-        "The project is 24 fps non-drop. It was delivered anyway; please check its timecode.",
-        "message",
+        "look", "A clip has drop-frame timecode.", "Delivered anyway. Check its timecode.", "message"
     ),
-    "QC-041": Advice(
-        "folder",
-        "More than one sound file matches a plate.",
-        "Please keep one sound file per plate in the folder.",
-        "message",
-    ),
+    "QC-041": Advice("folder", "Several sound files match a plate.", "Keep one per plate.", "message"),
     "QC-042": Advice(
         "look",
         "A plate's sound file cannot be read.",
-        "The plate was delivered without sound. Please copy the sound file into the folder again.",
+        "Delivered without sound. Copy it in again.",
         "message",
     ),
-    "QC-028": Advice(
-        "look",
-        "A clip has no timecode.",
-        "The tool can still deliver it, but the cut is placed less reliably. Fine if the camera did not "
-        "record any.",
-        "message",
-    ),
+    "QC-028": Advice("look", "A clip has no timecode.", "Fine if the camera recorded none.", "message"),
     "QC-030": Advice(
         "look",
-        "A cut leaves few or no spare frames (handles).",
-        "VFX like a few frames either side of the cut. Fine if intended; otherwise extend the cut on the "
-        "timeline.",
+        "A cut has few or no handles.",
+        "Fine if intended; otherwise extend the cut on the timeline.",
         "handles",
     ),
-    "QC-040": Advice(
-        "look",
-        "A plate has no sound.",
-        "Fine if it was shot without sound.",
-    ),
+    "QC-040": Advice("look", "A plate has no sound.", "Fine if shot without sound."),
     "QC-043": Advice(
         "look",
         "A plate's sound is a different length from the cut.",
-        "Please check the sound file is the right one for this plate.",
+        "Check it is the right file.",
         "message",
     ),
     "QC-064": Advice(
         "look",
-        "Some clips have no Shot Type, so the tool skips them.",
-        "Fine for clips that are not deliverables, such as alternate takes. If one should be delivered, "
-        "please give it a Shot and Shot Type.",
+        "Some clips have no Shot Type, so they are skipped.",
+        "Fine for alternate takes. To deliver one, give it a Shot and Shot Type.",
     ),
 }
 """Every rule Ben can act on, in his words. A rule not here is the editor's, or the tool's."""
@@ -297,8 +234,7 @@ ADVICE: dict[str, Advice] = {
 NO_PLATE = Advice(
     "look",
     "A shot has reference clips but no plate.",
-    "Please check the Shot is typed right on these clips: a typo sends a clip to a shot that does not "
-    "exist. Fine if this shot really has no plate in this turnover.",
+    "Check the Shot is typed right on these clips. Fine if the shot has no plate here.",
 )
 """Not a QC rule: turnover134's mirror ball typed SECA0001 for SECA0011 (2026-10-06)."""
 
@@ -414,6 +350,8 @@ def _turnover_report(batch: Batch, turnover: Turnover) -> TurnoverReport:
         for result in row.qc:
             if result.rule_id in ADVICE and result.severity != "info":
                 clip = _clip(row, result, turnover, rate)
+                if result.rule_id == "QC-011":
+                    clip = clip._replace(detail=same_name_detail(row, batch.rows))
                 _add(items, result.rule_id, ADVICE[result.rule_id], result, [clip], result.holds)
                 row_blocks |= result.holds
         blocked += row_blocks
@@ -450,9 +388,16 @@ def _turnover_clips(result: QCResult, rows: list[ShotRow]) -> list[Clip]:
         named = {row.clip_name for row in rows}
         names = [name.strip() for name in result.message.split(": ", 1)[-1].split(",") if name.strip()]
         return [Clip(name=name, detail=DUPLICATE_ROW if name in named else "") for name in names]
+    if result.rule_id == "QC-068" and (cut := _UNLISTED.match(_plain(result.message))):
+        return [Clip(name=cut["name"], who=cut["events"])]
     if ADVICE[result.rule_id].detail == "message":
         return [Clip(detail=_plain(result.message))]
     return []
+
+
+_UNLISTED = re.compile(r"(?P<name>.+) is on the timeline \((?P<events>EDL events? [^)]+)\)")
+"""QC-068's warning, `C2195.MP4 is on the timeline (EDL event 004) but not ...`: its clip
+and events, so the line is the clip rather than the heading said again."""
 
 
 DUPLICATE_ROW = "it is also on another row that has a Shot Type, so this blank row can go"
@@ -471,7 +416,7 @@ def _clip(row: ShotRow, result: QCResult, turnover: Turnover, rate: int) -> Clip
     return Clip(
         _who(row),
         row.clip_name,
-        _detail(row, result),
+        _no_color_detail(turnover) if _has_no_color(row, result) else _detail(row, result),
         _looked_for(row, result, turnover),
         _named_by(row, result, turnover, rate),
         frames.frames_to_timecode(row.record_in, rate) if row.record_out > row.record_in else "",
@@ -512,7 +457,7 @@ def _named_by(row: ShotRow, result: QCResult, turnover: Turnover, rate: int) -> 
     if rule in ("QC-010", "QC-065"):
         return f"{csv}, Shot and Shot Type columns"
     if rule == "QC-011":
-        return f"{csv}, two rows with the same Shot and Shot Type"
+        return ""  # the detail names both clips and the number to use
     if rule == "QC-066":
         return f"{csv} lists it; {edl} has no event that cuts it"
     if rule == "QC-067":
@@ -528,6 +473,38 @@ def _named_by(row: ShotRow, result: QCResult, turnover: Turnover, rate: int) -> 
     if rule == "QC-075":
         return f"the AMFs in the turnover folder, for {edl}{at}"
     return ""
+
+
+def same_name_detail(row: ShotRow, rows: list[ShotRow]) -> str:
+    """`C2196.MP4 and C2209.MP4 are both SHOT3012 cp02. Make one cp03.` One line for
+    every clip sharing the name, so they list together (turnover161, 2026-11-11: the user asked
+    for "pl01 wasn't incremented", not "another row in this batch")."""
+    key = qc.identity_key(row)
+    if key is None:
+        return ""
+    names = [other.clip_name for other in rows if qc.identity_key(other) == key]
+    free = qc.free_names(row, rows, max(len(names) - 1, 1))
+    listed = ", ".join(names[:-1]) + f" and {names[-1]}"
+    renumber = (
+        f"Make one {free[0]}." if len(free) == 1 else f"Renumber {', '.join(free[:-1])} and {free[-1]}."
+    )
+    return f"{listed} are {'both' if len(names) == 2 else 'all'} {key}. {renumber}"
+
+
+def _has_no_color(row: ShotRow, result: QCResult) -> bool:
+    """QC-046 with no AMF matched: a matched AMF that names no input transform says so itself."""
+    return result.rule_id == "QC-046" and row.grade is None
+
+
+def _no_color_detail(turnover: Turnover) -> str:
+    """Whether the folder had AMFs at all: at 14:15 on 2026-11-10 turnover161's had none, a new
+    EDL having arrived before them, and "no AMF grades the clip" did not say so."""
+    if any(result.message == scan.NO_AMF for result in turnover.qc):
+        return "The turnover folder has no AMFs at all, and the metadata CSV has no Input Color Space."
+    return (
+        "No usable AMF in the turnover folder is for this clip, and the metadata CSV has no Input Color "
+        "Space."
+    )
 
 
 def _who(row: ShotRow) -> str:
@@ -596,7 +573,7 @@ def render(batch: Batch, when: date | None = None) -> str:
     day = when or date.today()
     found = reports(batch)
     body = "".join(_turnover_html(report) for report in found)
-    names = [_turnover_name(report.turnover) for report in found]
+    names = [turnover_name(report.turnover) for report in found]
     title = "Fix-it report"
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -613,7 +590,7 @@ def render(batch: Batch, when: date | None = None) -> str:
     )
 
 
-def _turnover_name(turnover: Turnover) -> str:
+def turnover_name(turnover: Turnover) -> str:
     if turnover.number is None:
         return turnover.folder.name
     return f"Turnover {turnover.number}"
@@ -638,7 +615,7 @@ def _summary(found: list[TurnoverReport]) -> str:
         return ""
     lines = ""
     for r in found:
-        name, marker = _e(_turnover_name(r.turnover)), "blocks" if _holds(r) else "ok"
+        name, marker = _e(turnover_name(r.turnover)), "blocks" if _holds(r) else "ok"
         lines += (
             f'<li class="{"resolve" if _holds(r) else "note"}"><span class="name">{name}</span>'
             f'<span class="{marker}">{_status(r)}</span></li>'
@@ -649,7 +626,7 @@ def _summary(found: list[TurnoverReport]) -> str:
 def _turnover_html(report: TurnoverReport) -> str:
     turnover = report.turnover
     head = (
-        f'<section class="turnover"><h2>{_e(_turnover_name(turnover))}</h2>'
+        f'<section class="turnover"><h2>{_e(turnover_name(turnover))}</h2>'
         f'<p class="folder-name"><code>{_e(turnover.folder.name)}</code> &middot; '
         f'<span class="{"blocks" if _holds(report) else "ok"}">{_status(report)}</span></p>'
     )
