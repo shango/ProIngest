@@ -72,13 +72,13 @@ NO_ROWS_TO_EXPORT = "Nothing to report on yet; add a turnover first."
 NOT_RUNNING = "No run is going."
 ALREADY_STOPPING = "Already stopping; the deliverables in flight are finishing."
 
-NO_SESSION = "No clip has been matched to an AMF yet, so Run will list QC-008 to fix."
+NO_SESSION = "No clip has an AMF yet, so Run renders them ungraded (QC-009)."
 """The one note on a button that is **enabled**, and the reason section 1 wanted these.
 
-A batch with shots and no ingested session runs, refuses every turnover and writes
-nothing, which is the correct refusal and reads as a dead button (docs/MAC_SESSION.md).
-QC-008 is the answer and the Issues dock carries it, but only after a run has been
-attempted. This says it before.
+A batch with shots and no AMF still runs: each clip renders ungraded, read as the CSV's
+`Input Color Space` (QC-009), and only a clip with neither is held (QC-046), which the
+Issues dock already shows on its row. This says the first before Run is pressed. It named QC-008 until the
+review of 2026-11-11, a rule retired on 2026-10-07.
 """
 
 
@@ -88,8 +88,8 @@ class ToolbarState:
 
     Every field is read straight off the batch or off a worker, so a test can state one
     without building a window. `has_session` is deliberately the plain question - has
-    **anything** been ingested - rather than a second implementation of QC-008: the
-    tooltip it feeds says nothing has been ingested, which is exactly that question.
+    **anything** been graded off an AMF - rather than a second implementation of a rule:
+    the tooltip it feeds says no clip has been, which is exactly that question.
     """
 
     batch_open: bool = False

@@ -132,13 +132,14 @@ def build(
     worker thread. `probe_cache` is a copy of the batch's, so a file already probed is not
     probed again; `scanned` is the EDL's and the CSV's digest as the batch's scan read
     them, an empty one (a batch from before 2026-09-23) not compared."""
-    turnover, rows = scan.scan_turnover(folder, turnover_id, settings, dict(probe_cache or {}))
+    folds: list[scan.Fold] = []
+    turnover, rows = scan.scan_turnover(folder, turnover_id, settings, dict(probe_cache or {}), folds)
     if turnover.edl_path is None or turnover.csv_path is None:
         return Handover(folder, problem=_said(turnover, ("QC-001", "QC-002")))
     try:
         header, records = metacsv.table(turnover.csv_path)
         meta = metacsv.read(turnover.csv_path, settings.show_pattern)
-        events = scan.read_session(turnover, settings.project_rate, settings.show_pattern).events
+        events = scan.read_session(turnover, settings.project_rate).events
     except (metacsv.MetaCsvError, clf.ColorSessionError, OSError) as exc:
         return Handover(folder, problem=str(exc))
     changed = tuple(
@@ -149,7 +150,7 @@ def build(
         )
         if then and now and now != then
     )
-    reader = _Reader(header, records, meta, events, turnover, rows, settings.project_rate.nominal())
+    reader = _Reader(header, records, meta, events, turnover, rows, folds, settings.project_rate.nominal())
     return Handover(folder, reader.columns(), tuple(reader.clips()), changed=changed)
 
 
@@ -169,6 +170,7 @@ class _Reader:
         events: list[clf.ConformEvent],
         turnover: Turnover,
         rows: list[ShotRow],
+        folds: list[scan.Fold],
         fps: int,
     ) -> None:
         self.header = header
@@ -177,6 +179,9 @@ class _Reader:
         self.events = events
         self.turnover = turnover
         self.rows = rows
+        self.folds: dict[str, list[scan.Fold]] = defaultdict(list)
+        for fold in folds:
+            self.folds[fold.folded.clip_name.casefold()].append(fold)
         self.fps = fps
         self.file_at = _positions(header, metacsv.FILE_NAME_COLUMN)
         self.shot_at = _positions(header, metacsv.SHOT_COLUMN)
@@ -208,7 +213,7 @@ class _Reader:
             if nth < len(mine):
                 lines.append(self._delivered(mine[nth], values))
             else:
-                lines.append(self._not_delivered(record, file_name, values))
+                lines.append(self._not_delivered(record, file_name, values, nth - len(mine)))
         listed = {Path(_value(record, self.file_at)).stem.casefold() for record in self.records}
         return lines + self._unlisted(listed)
 
@@ -296,14 +301,15 @@ class _Reader:
 
     # --- a CSV row the scan delivers nothing from -------------------------------------
 
-    def _not_delivered(self, record: list[str], file_name: str, values: tuple[str, ...]) -> Clip:
+    def _not_delivered(self, record: list[str], file_name: str, values: tuple[str, ...], nth: int) -> Clip:
+        """`nth` counts this file's CSV rows past the ones the scan kept a row of."""
         shot, shot_type = _value(record, self.shot_at), _value(record, self.type_at)
         if file_name.casefold() in self.untyped or not shot_type:
             reason = Cell("none", "dim", "No Shot Type, so not delivered. Fine if it is not a deliverable.")
             return Clip(Cell(file_name), Cell(shot or "none", "dim"), reason, DASH, values=values)
-        folded = self._folded_into(file_name)
-        if folded is not None:
-            kept, message = folded
+        folds = self.folds.get(file_name.casefold(), [])
+        if nth < len(folds):
+            kept, message = folds[nth].kept, folds[nth].said
             if message.severity == "warning":
                 twice = Cell(f"{shot_type}, twice", "warn", _sentence(message.message))
                 as_kept = Cell("-", "dim", f"Delivered as {kept.clip_name}.")
@@ -314,14 +320,6 @@ class _Reader:
             off = Cell("not on timeline", "dim", "Not in the cut, so not delivered.")
             return Clip(Cell(file_name), Cell(shot), Cell(shot_type), off, values=values)
         return Clip(Cell(file_name), Cell(shot), Cell(shot_type), DASH, values=values)
-
-    def _folded_into(self, file_name: str) -> tuple[ShotRow, QCResult] | None:
-        """The row a second file or a second use was folded into (QC-072), by its message."""
-        for row in self.rows:
-            for result in row.qc:
-                if result.rule_id == "QC-072" and f" {file_name} " in f" {result.message} ":
-                    return row, result
-        return None
 
     # --- a clip on the timeline that the CSV leaves out -------------------------------
 

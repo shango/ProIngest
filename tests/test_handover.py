@@ -174,6 +174,42 @@ class TestItAgreesWithTheScan:
         fixtures.make_meta_csv(folder / "metadata.csv", [*ROWS, (HDRI, "MELT0001", "HDRI01")])
         assert read(folder)[HDRI].amf.tone != "bad"
 
+    def test_a_chart_cut_twice_that_absorbs_another_says_why_of_each(self, tmp_path: Path) -> None:
+        """The second use of a chart read as the other chart's clash: the row kept was found by
+        searching QC-072's text for the file name, and both messages name it."""
+        folder = handover_folder(tmp_path)
+        charts = [
+            ("MELT0004_pl01", "MELT0001", "colorChart"),
+            ("MELT0005_pl01", "MELT0001", "colorChart"),
+            ("MELT0004_pl01", "MELT0001", "colorChart"),
+        ]
+        fixtures.make_meta_csv(folder / "metadata.csv", charts)
+        tc = fixtures.timecode
+        cuts = [("MELT0004_pl01", 86400), ("MELT0005_pl01", 86401), ("MELT0004_pl01", 86402)]
+        edl = ["TITLE: T", "FCM: NON-DROP FRAME", ""]
+        for number, (name, start) in enumerate(cuts, 1):
+            record = 86400 + number
+            edl += [f"{number:03d}  AX V C {tc(start)} {tc(start + 1)} {tc(record)} {tc(record + 1)}"]
+            edl += [f"* FROM CLIP NAME: {name}"]
+        (folder / "FINAL_v01.edl").write_text("\n".join(edl) + "\n")
+        lines = [(clip.name, clip.timeline.text, clip.shot_type.tone) for clip in build(folder).clips]
+        assert lines == [
+            ("MELT0004_pl01", "01:00:00:01", "warn"),
+            ("MELT0005_pl01", "-", "warn"),
+            ("MELT0004_pl01", "again", "ok"),
+        ]
+
+    def test_a_clip_the_csv_leaves_out_is_said_by_both_with_an_unnamed_event(self, tmp_path: Path) -> None:
+        """One event naming nothing stopped the scan's QC-068 for the HDRI, and the tab still
+        showed it red."""
+        folder = handover_folder(tmp_path)
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", [*CUT, HDRI, ""], duration=4, source_start=0)
+        lines = [clip.name for clip in build(folder).clips if clip.shot.text == "not in CSV"]
+        turnover, _ = scan.scan_turnover(folder, "t1", SETTINGS)
+        said = [r for r in turnover.qc if r.rule_id == "QC-068" and r.severity == "warning"]
+        assert lines == [HDRI]
+        assert len(said) == 1 and HDRI in said[0].message
+
 
 class TestChangedSinceTheScan:
     """User, 2026-11-11: Refresh View shows the folder as it is now, so the tab says when that

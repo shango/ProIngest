@@ -18,7 +18,7 @@ import numpy.typing as npt
 import PyOpenColorIO as ocio
 import pytest
 
-from proingest.core import color, ffmpeg
+from proingest.core import atomic, color, ffmpeg
 from tests.fixtures import color as color_fixtures
 
 DISPLAY, VIEW = color_fixtures.DISPLAY, color_fixtures.VIEW
@@ -453,3 +453,22 @@ class TestBakedProcessor:
         color.apply(plain, color.baked_processor(color.PLATE_SPACE, self.out()))
         color.apply(graded, color.baked_processor(color.PLATE_SPACE, *self.graded()))
         assert graded[0, 0, 0] > plain[0, 0, 0] + 0.05
+
+
+class TestALutWrittenUnderAHold:
+    """Review, 2026-11-11 (C10): the cube was renamed once, so a Windows hold on it (Drive,
+    a virus scanner) failed the render, where every other atomic write waits it out."""
+
+    def test_a_refused_rename_is_tried_again(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0,))
+        real, calls = Path.replace, []
+
+        def refuse_once(self: Path, target: Path) -> Path:
+            calls.append(self)
+            if len(calls) == 1:
+                raise PermissionError(13, "Access is denied", str(self))
+            return real(self, target)
+
+        monkeypatch.setattr(Path, "replace", refuse_once)
+        written = color._write_lut(tmp_path / "a.cube", ["LUT_3D_SIZE 2"])
+        assert written.read_text() == "LUT_3D_SIZE 2\n" and len(calls) == 2

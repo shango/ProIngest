@@ -34,9 +34,9 @@ from PySide6.QtWidgets import (
 )
 
 from proingest import __version__
-from proingest.core import batchfile, expiry, logsetup, naming, qc, scan, stringout
+from proingest.core import batchfile, expiry, logsetup, naming, planner, qc, scan, stringout
 from proingest.core import settings as core_settings
-from proingest.core.models import Batch, Deliverable, QCResult, Turnover
+from proingest.core.models import DEFAULT_BATCH_NAME, Batch, Deliverable, QCResult, Turnover
 from proingest.core.planner import DeliverableJob
 from proingest.core.render import Progress
 from proingest.ui import app as ui_app
@@ -1380,7 +1380,7 @@ class TestClosingWithWorkInHand:
         window.set_batch(ingested(batch(row(), delivery_root=tmp_path), tmp_path))
         stub_runner(window, busy=True)
         window.run.runner.cancel = lambda: None  # type: ignore[method-assign]
-        window.run.runner.shutdown = lambda: None  # type: ignore[method-assign]
+        window.run.runner.shutdown = lambda deadline=None: None  # type: ignore[method-assign]
         window.action_run.trigger()
 
         assert not window.close()
@@ -2426,7 +2426,7 @@ class TestNothingStartsAfterTheClose:
         window.set_batch(ingested(batch(row(), delivery_root=tmp_path), tmp_path))
         started = stub_runner(window)
         window.action_run.trigger()
-        window.run.runner.shutdown = lambda: None  # type: ignore[method-assign]
+        window.run.runner.shutdown = lambda deadline=None: None  # type: ignore[method-assign]
         window.run.shutdown()
         reports: list[object] = []
 
@@ -2907,3 +2907,254 @@ class TestCsvViewReadsInFlight:
         window.disk = locked
         window.update_state()
         assert not window.handover_view.rescan_button.isEnabled()
+
+
+class TestStopDuringPlanning:
+    """Review, 2026-11-11 (E1): Stop while planning refused the run, but the plan had already
+    cleared the Re-run mark and replaced the v01 records with planned v02s, and the batch
+    file said so. UI_SPEC section 7: the rows return to their previous state."""
+
+    def test_the_rows_and_the_batch_file_are_as_they_were(
+        self, window: DrivenWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        saved = tmp_batch_path(window)
+        window.set_batch(ingested(batch(row(), delivery_root=tmp_path), tmp_path), saved)
+        started = stub_runner(window)
+        window.action_run.trigger()
+        for job in started[0]:
+            land(job)
+        finish_run(window, done(started[0]))
+        shot = window.batch.rows[0]
+        shot.rerun = True
+        before = [(item.name, item.status) for item in shot.deliverables]
+        window.autosave.schedule()
+        window.autosave.flush()
+
+        planned = planner.plan_batch
+
+        def plan_then_stop(*args: object) -> list[DeliverableJob]:
+            jobs = planned(*args)  # type: ignore[arg-type]
+            window.run.stop()
+            return jobs
+
+        monkeypatch.setattr(planner, "plan_batch", plan_then_stop)
+        window.action_run.trigger()
+
+        assert len(started) == 1, "the run did not start"
+        assert shot.rerun, "Cancel Re-run is still there"
+        assert [(item.name, item.status) for item in shot.deliverables] == before
+        on_disk = batchfile.load(saved, reconcile=False).rows[0]
+        assert on_disk.rerun and [(item.name, item.status) for item in on_disk.deliverables] == before
+
+
+class TestAPendingAutosaveBeforeARun:
+    """Review, 2026-11-11 (E2): an edit's autosave is written before the run's own steps
+    start, rather than firing while planning writes the same file on another thread."""
+
+    @pytest.mark.parametrize("start", ["run", "export", "stringout"])
+    def test_it_is_written_first(
+        self, window: DrivenWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start: str
+    ) -> None:
+        saved = tmp_batch_path(window)
+        window.set_batch(ingested(batch(row(), delivery_root=tmp_path), tmp_path), saved)
+        edit(window, "typed just now")
+        assert window.autosave.pending
+        seen: list[bool] = []
+        monkeypatch.setattr(
+            window.run.background, "run", lambda work, then: seen.append(window.autosave.pending)
+        )
+        if start == "run":
+            window.run.start()
+        elif start == "export":
+            window.run.export_reports()
+        else:
+            window.run.build_stringout(window.batch.turnovers[0])
+        assert seen == [False]
+        assert batchfile.load(saved, reconcile=False).rows[0].notes == "typed just now"
+
+    def test_the_debounce_is_held_while_a_run_is_busy(self, window: DrivenWindow) -> None:
+        window.set_batch(batch(row()), tmp_batch_path(window))
+        window.run.runner._thread = QThread(window.run.runner)
+        try:
+            assert window.autosave._held()
+        finally:
+            window.run.runner._thread = None
+        assert not window.autosave._held()
+
+
+class TestClosingWaitsOnce:
+    """Review, 2026-11-11 (E3): closing during a scan on a hung mount waited for the scan,
+    then the CSV View read, then the run, then the window's disk step, one after another.
+    Everything is asked to stop first, then all of them share one short deadline."""
+
+    def test_every_worker_is_asked_first_and_shares_one_deadline(
+        self, window: DrivenWindow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        said: list[tuple[str, object]] = []
+        monkeypatch.setattr(window.scanner, "cancel", lambda: said.append(("cancel scan", None)))
+        monkeypatch.setattr(window.run, "begin_shutdown", lambda: said.append(("stop run", None)))
+        for name, worker in (
+            ("scanner", window.scanner),
+            ("disk", window.disk),
+            ("reader", window.handover_reader),
+            ("run", window.run),
+        ):
+            monkeypatch.setattr(
+                worker, "shutdown", lambda deadline=None, name=name: said.append((name, deadline))
+            )
+        window.close()
+
+        asked = [what for what, _deadline in said]
+        assert asked[:2] == ["cancel scan", "stop run"]
+        assert asked[2:] == ["scanner", "disk", "reader", "run"]
+        deadlines = {id(deadline) for _what, deadline in said[2:]}
+        assert len(deadlines) == 1 and said[2][1] is not None
+
+    def test_the_scan_waits_no_longer_than_any_other_worker(self) -> None:
+        from proingest.ui import scanner as module
+
+        assert not hasattr(module, "SHUTDOWN_WAIT_MS"), "it waits on the shared deadline"
+
+
+class TestRelocateOnAnExpiredBuild:
+    def test_new_folder_location_is_refused(self, window: DrivenWindow, tmp_path: Path) -> None:
+        """Review, 2026-11-11 (E4): every other scan asked `_expired`; this one did not."""
+        window.set_batch(batch(row()))
+        window._expiry = released_days_ago(40)
+        window.folder_answer = tmp_path
+        window.relocate_turnover(window.batch.turnovers[0])
+        assert window.folders_asked == [] and not window.scanner.busy
+        assert len(window.expired_said) == 1
+
+
+class TestChoosersDoNotStatTheMount:
+    """Review, 2026-11-11 (E6): an `is_dir` on the UI thread before and after each chooser,
+    which blocks on a hung mount. The dialog copes with a start folder that has gone."""
+
+    def test_the_start_folder_is_not_checked(
+        self, window: DrivenWindow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stat(_path: Path) -> bool:
+            raise AssertionError("stat on the UI thread")
+
+        monkeypatch.setattr(Path, "is_dir", stat)
+        assert window._start_folder(Path("/gone/delivery")) == str(Path("/gone/delivery"))
+        window._settings.last_folder = "/last"
+        assert window._start_folder(None) == "/last"
+
+    def test_a_chosen_folder_and_a_chosen_file_are_remembered_without_a_stat(
+        self, window: DrivenWindow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def stat(_path: Path) -> bool:
+            raise AssertionError("stat on the UI thread")
+
+        monkeypatch.setattr(Path, "is_dir", stat)
+        window._remember(Path("/mount/turnover001"), folder=True)
+        assert window._settings.last_folder == str(Path("/mount/turnover001"))
+        window._remember(Path("/mount/batches/melt.pibatch"), folder=False)
+        assert window._settings.last_folder == str(Path("/mount/batches"))
+
+
+def test_the_csv_view_s_columns_cannot_be_dragged_under_the_pinned_one(window: DrivenWindow) -> None:
+    """Review, 2026-11-11 (E9): the pinned File Name no longer lined up after a drag."""
+    assert not window.handover_view.table.header().sectionsMovable()
+
+
+class TestTheDisplayModeIsRememberedPerBatch:
+    """Review, 2026-11-11 (E11): UI_SPEC section 2 says so, and nothing saved it (OQ-108)."""
+
+    def test_a_pick_is_kept_on_the_batch_and_saved(self, window: DrivenWindow) -> None:
+        saved = tmp_batch_path(window)
+        window.set_batch(batch(row()), saved)
+        window.set_display_mode(DisplayMode.SOURCE_TC)
+        assert window.autosave.pending
+        window.autosave.flush()
+        window.set_batch(batch(row(), name="other"))
+        assert window.shot_model.display_mode is DisplayMode.FRAMES, "a batch that never picked"
+        window.set_batch(batchfile.load(saved), saved)
+        assert window.shot_model.display_mode in (DisplayMode.SOURCE_TC,), "read back from the file"
+
+    def test_a_value_it_does_not_know_opens_in_frames(self, window: DrivenWindow) -> None:
+        made = batch(row())
+        made.settings_overrides["display_mode"] = "Feet+Frames"
+        window.set_batch(made)
+        assert window.shot_model.display_mode is DisplayMode.FRAMES
+
+    def test_a_pick_during_a_run_is_kept_once_it_ends(self, window: DrivenWindow) -> None:
+        """Not written while another thread may be serializing the batch."""
+        window.set_batch(batch(row()))
+        window.run.runner._thread = QThread(window.run.runner)
+        window.set_display_mode(DisplayMode.RECORD_TC)
+        assert "display_mode" not in window.batch.settings_overrides
+        window.run.runner._thread = None
+        window.update_state()
+        assert window.batch.settings_overrides["display_mode"] == DisplayMode.RECORD_TC.value
+
+
+def test_a_refused_cancel_re_run_is_titled_in_us_spelling(
+    window: DrivenWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review, 2026-11-11 (E13): "Re-run not cancelled"."""
+    shot = row()
+    monkeypatch.setattr(qc, "cancel_rerun_refusal", lambda _row, _pattern: "the files carry another name")
+    window.set_batch(batch(shot))
+    window.cancel_rerun([shot])
+    assert [title for title, _text in window.problems] == ["Re-run not canceled"]
+
+
+class TestAnUntitledBatchIsSavedBeforeItsReports:
+    """Review, 2026-11-11 (E14): an unsaved new batch is `untitled`, and its reports are named
+    after it, so two of them overwrote each other's QC log (OQ-109)."""
+
+    def untitled(self, window: DrivenWindow, tmp_path: Path) -> Batch:
+        made = ingested(batch(row(), delivery_root=tmp_path, name=DEFAULT_BATCH_NAME), tmp_path)
+        window.set_batch(made)
+        return made
+
+    @pytest.mark.parametrize("action", ["run", "export"])
+    def test_cancel_at_the_save_stops_it(self, window: DrivenWindow, tmp_path: Path, action: str) -> None:
+        self.untitled(window, tmp_path)
+        started = stub_runner(window)
+        (window.start_run if action == "run" else window.export_reports)()
+        assert window.save_asked == [DEFAULT_BATCH_NAME]
+        assert started == [] and not (tmp_path / "MELT" / "_reports").exists()
+
+    def test_a_save_names_the_batch_and_the_run_goes_ahead(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        self.untitled(window, tmp_path)
+        window.save_answer = tmp_path / "melt_day1.pibatch"
+        started = stub_runner(window)
+        window.start_run()
+        assert started and window.batch.name == "melt_day1" and window.batch_path is not None
+
+    def test_a_named_or_saved_batch_is_not_asked(self, window: DrivenWindow, tmp_path: Path) -> None:
+        window.set_batch(ingested(batch(row(), delivery_root=tmp_path), tmp_path))
+        started = stub_runner(window)
+        window.start_run()
+        assert window.save_asked == [] and started
+
+
+class TestASettingsFileThatCannotBeWritten:
+    """Review, 2026-11-11 (E15): the OSError raised out of the Apply slot and out of the close."""
+
+    def refuse(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def save(*_args: object) -> None:
+            raise OSError("read-only")
+
+        monkeypatch.setattr(core_settings, "save", save)
+
+    def test_apply_says_so_and_still_applies(
+        self, window: DrivenWindow, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.refuse(monkeypatch)
+        window.set_batch(batch(row()))
+        window.settings_answer = QDialog.DialogCode.Accepted
+        window.action_settings.trigger()
+        assert [title for title, _text in window.problems] == ["Settings not saved"]
+        assert qc.RULES_OVERRIDE_KEY in window.batch.settings_overrides
+
+    def test_the_window_still_closes(self, window: DrivenWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.refuse(monkeypatch)
+        assert window.close()
+        assert [title for title, _text in window.problems] == ["Window layout not saved"]

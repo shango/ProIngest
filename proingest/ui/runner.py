@@ -27,7 +27,7 @@ from collections.abc import Callable, Sequence
 from multiprocessing.synchronize import Event as EventType
 from typing import cast
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QDeadlineTimer, QObject, QThread, Signal
 
 from proingest.core import render
 from proingest.core.models import DEFAULT_WORKERS, Deliverable
@@ -344,8 +344,11 @@ class Runner(QObject):
             self._cancelled = True
             self._cancel.set()
 
-    def shutdown(self) -> None:
+    def shutdown(self, deadline: QDeadlineTimer | None = None) -> None:
         """Stop and wait. What closing the window calls.
+
+        The first wait is the close's shared `deadline` when there is one (review,
+        2026-11-11), so a close does not wait for each of the window's workers in turn.
 
         The wait is not optional: a `QThread` still running when its Python owner is
         collected is a crash on the way out, and this one owns a process pool as well.
@@ -359,7 +362,7 @@ class Runner(QObject):
         # to block here. Asking the thread directly is what stops that being a deadlock
         # that lasts until the timeout.
         thread.quit()
-        if thread.wait(SHUTDOWN_GRACE_MS):
+        if thread.wait(deadline if deadline is not None else SHUTDOWN_GRACE_MS):
             return
         # A worker that will not reach a frame boundary is ended rather than waited on.
         # Its `.part` stays behind, which never looks finished; an ffmpeg it started may

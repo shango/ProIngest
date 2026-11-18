@@ -612,7 +612,7 @@ class TestSourceEncodingRule:
         assert results[0].severity == "error"
         assert "no AMF" in results[0].message
 
-    @pytest.mark.parametrize("cause", ["QC-075", "QC-012"])
+    @pytest.mark.parametrize("cause", ["QC-075", "QC-012", "QC-066", "QC-067"])
     def test_silent_where_the_missing_amf_or_file_is_already_the_error(self, cause: str) -> None:
         """Turnover135 (user, 2026-10-06, "too much noise"): one cause, one error. QC-075 or
         QC-012 already holds the row back, so QC-046 saying it again was noise."""
@@ -1558,6 +1558,14 @@ class TestNamesReparse:
         batch = self.batch_with(delivered("MELT0001_pl02_raw_4k_v01", "raw_dir", res="4k"))
         assert "pl02" in qc.check_names_reparse(batch)[0].message
 
+    def test_a_corrected_shot_marked_for_the_next_run_is_not_asked(self) -> None:
+        """Review, 2026-11-11: MELT0001 corrected to MELT0002 and put back for the next Run read
+        as "reads as MELT0001, but the row is MELT0002" on Export, as QC-150 already skips it."""
+        batch = self.batch_with(delivered("MELT0001_pl01_raw_4k_v01", "raw_dir", res="4k"))
+        batch.rows[0].shot_code_override = "MELT0002"
+        batch.rows[0].rerun = True
+        assert qc.check_names_reparse(batch) == []
+
     def test_a_deliverable_that_never_landed_is_not_asked(self) -> None:
         """QC-150 owns an unwritten deliverable; this rule is about delivered names."""
         item = delivered("nonsense", "raw_dir")
@@ -1677,6 +1685,7 @@ class TestCancelRerunRefusal:
         target.shot_code_override = "MELT0042"
         refusal = qc.cancel_rerun_refusal(target)
         assert refusal is not None and "MELT0042" in refusal and "put it back" in refusal
+        assert refusal.endswith("before canceling"), "US spelling (review, 2026-11-11)"
 
     def test_a_trim_since_the_delivery_refuses(self) -> None:
         target = self.armed()
@@ -1686,6 +1695,7 @@ class TestCancelRerunRefusal:
         target.current = InOut(target.current.in_frame + 2, target.current.out_frame)
         refusal = qc.cancel_rerun_refusal(target)
         assert refusal is not None and "put the range back" in refusal
+        assert refusal.endswith("before canceling")
 
     def test_a_new_shot_type_refuses(self) -> None:
         target = self.armed()

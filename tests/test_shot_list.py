@@ -41,6 +41,7 @@ from proingest.ui.shot_model import (
     OUT,
     PROGRESS,
     SHOT,
+    SOURCE,
     STATUS,
     DisplayMode,
     RowState,
@@ -350,6 +351,24 @@ class TestTabbingBetweenCells:
         empty = ShotListView(ShotListModel())
         assert not self.tab(empty).isValid()
 
+    def test_from_a_cell_nobody_edits_it_goes_on_along_that_row(self, view: ShotListView) -> None:
+        """Review, 2026-11-11 (E7): from Source or the status dot it jumped to row 0's Shot
+        and scrolled to the top."""
+        view.setCurrentIndex(self.cell(view, 1, SOURCE))
+        assert self.tab(view) == self.cell(view, 1, IN)
+        view.setCurrentIndex(self.cell(view, 0, STATUS, group=1))
+        assert self.tab(view) == self.cell(view, 0, SHOT, group=1)
+
+    def test_it_skips_to_the_next_editable_cell_in_that_row(self, view: ShotListView) -> None:
+        view.setCurrentIndex(self.cell(view, 1, PROGRESS))
+        assert self.tab(view) == self.cell(view, 1, NOTES)
+
+    def test_shift_tab_from_a_cell_nobody_edits_goes_back_along_that_row(self, view: ShotListView) -> None:
+        view.setCurrentIndex(self.cell(view, 1, SOURCE))
+        assert self.tab(view, forward=False) == self.cell(view, 1, SHOT)
+        view.setCurrentIndex(self.cell(view, 1, STATUS))
+        assert self.tab(view, forward=False) == self.cell(view, 0, NOTES)
+
 
 class TestSkippingFromTheList:
     """Ctrl+K. The prompt is the view's, because a dialog cannot live in a model."""
@@ -442,6 +461,15 @@ class TestSkippingATurnover:
         view.ask_turnover_skip_reason = lambda turnover: "late"  # type: ignore[method-assign]
         self.entry(view).trigger()
         assert first.skip_reason == "reshoot"
+        assert view.shot_model.batch.rows[1].skip_reason == "late"
+
+    def test_an_unskipped_shot_keeps_the_reason_it_was_given_before(self, view: ShotListView) -> None:
+        """Review, 2026-11-11 (E10): the turnover's reason overwrote a kept one."""
+        first = view.shot_model.batch.rows[0]
+        first.skip_reason = "reshoot"
+        view.ask_turnover_skip_reason = lambda turnover: "late"  # type: ignore[method-assign]
+        self.entry(view).trigger()
+        assert first.skipped and first.skip_reason == "reshoot"
         assert view.shot_model.batch.rows[1].skip_reason == "late"
 
     def test_escape_skips_nothing(self, view: ShotListView) -> None:
@@ -847,3 +875,8 @@ class TestClickingTheStatusDot:
         tall.status_clicked.connect(asked.append)
         self.click(tall, tall.proxy.index(0, 0))
         assert asked == []
+
+
+def test_a_column_cannot_be_dragged_under_the_frozen_overlay(view: ShotListView) -> None:
+    """Review, 2026-11-11 (E9): a dragged section left the overlay over the wrong columns."""
+    assert not view.header().sectionsMovable()

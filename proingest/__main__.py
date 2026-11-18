@@ -16,10 +16,25 @@ from pathlib import Path
 from typing import Any
 
 from proingest import __version__
-from proingest.core import batchfile, clf, expiry, exports, logsetup, naming, planner, qc, render, scan
+from proingest.core import (
+    batchfile,
+    clf,
+    expiry,
+    exports,
+    logsetup,
+    naming,
+    planner,
+    qc,
+    render,
+    scan,
+    stringout,
+)
 from proingest.core.models import DEFAULT_WORKERS, Batch, Deliverable, ShotRow, Turnover
 
 COLUMNS = ("STATUS", "SHOT", "ELEM", "SOURCE", "RES", "FPS", "IN", "OUT", "DUR", "MAX", "AUDIO")
+
+INTERRUPTED_EXIT = 130
+"""Ctrl-C during a render: the shell's own code for a process stopped by SIGINT."""
 
 EXPIRED_EXIT = 3
 """A packaged build a calendar month past its release refuses every subcommand (`core/expiry.py`)."""
@@ -52,7 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     scan_parser = subparsers.add_parser("scan", help="scan turnover folders and print the row table")
     scan_parser.add_argument("folders", nargs="+", type=Path)
     scan_parser.add_argument("--save", type=Path, help="write the result to a .pibatch file")
-    scan_parser.add_argument("--name", default="untitled", help="batch name")
+    scan_parser.add_argument(
+        "--name", help="batch name (default: the --save file's name, as the app names a batch, else untitled)"
+    )
     scan_parser.add_argument(
         "--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, type=_show_pattern, help=pattern_help
     )
@@ -62,7 +79,11 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON file of rule threshold overrides (FR-12); saved into the batch",
     )
 
-    run_parser = subparsers.add_parser("run", help="plan and render a saved batch")
+    run_parser = subparsers.add_parser(
+        "run",
+        help="plan and render a saved batch, then write each delivered turnover's stringout, the QC log "
+        "and the shot tracker, as the app's Run does",
+    )
     run_parser.add_argument("batch", type=Path, help="a .pibatch file")
     run_parser.add_argument("--delivery-root", type=Path, help="overrides the batch's own root")
     run_parser.add_argument(
@@ -97,7 +118,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXPIRED_EXIT
 
     if args.command == "scan":
-        return _scan(args.folders, args.save, args.name, args.rules, args.show_pattern)
+        name = args.name or (batchfile.batch_path(args.save).stem if args.save else "untitled")
+        return _scan(args.folders, args.save, name, args.rules, args.show_pattern)
 
     if args.command == "run":
         return _run(
@@ -241,19 +263,87 @@ def _run(
         return 0
 
     print()
-    reporter = _ProgressPrinter()
-    written = render.execute(planned, workers=jobs, on_progress=reporter)
-    render.apply_results(batch, written, show_pattern)
-    if any(item.status == "done" for item in written):
-        render.make_user_folders(root)
+    _record_in_flight(batch, batch_path, planned)
+    finished = False
     try:
-        batchfile.backup(batch_path)
+        written = render.execute(planned, workers=jobs, on_progress=_ProgressPrinter())
+        finished = True
+    except KeyboardInterrupt:
+        print("\nstopped: what landed is kept, and the next run renders only the rest", file=sys.stderr)
+        return INTERRUPTED_EXIT
+    finally:
+        if not finished:
+            # The plan, saved again however the render ended: what landed reads back as
+            # done when the batch is next loaded (`batchfile.reconcile_with_filesystem`).
+            _save_quietly(batch, batch_path)
+
+    render.apply_results(batch, written, show_pattern)
+    touched = _turnovers_written(batch, written)
+    if touched:
+        render.make_user_folders(root)
+    for turnover in touched:
+        # Never raises: a stringout that could not be made is QC-142 on its turnover.
+        made = stringout.build(batch, turnover, root, show_pattern, workers=jobs)
+        if made is not None:
+            print(f"  {made.name:52} done")
+        for result in turnover.qc:
+            if result.rule_id in stringout.STRINGOUT_RULES:
+                print(f"  {result.severity.upper():7} {result.rule_id}  {result.message}")
+    try:
         batchfile.save(batch, batch_path)
     except OSError as exc:
         print(f"error: the run finished but the batch could not be saved: {exc}", file=sys.stderr)
         return 2
+    _write_run_reports(batch, root, show_pattern)
 
     return _report_run(written, batch_path)
+
+
+def _record_in_flight(batch: Batch, batch_path: Path, planned: list[planner.DeliverableJob]) -> None:
+    """The batch file, before any job starts, with what is about to render marked so.
+
+    The CLI's half of the app's `RunController._record_in_flight` (review, 2026-11-11): a
+    Ctrl-C or a crash mid run then reopens as what landed, rather than as the batch before
+    the plan, whose next run would render the landed shots again at the next version. A
+    write that fails is said and the run goes on, as in the app.
+    """
+    try:
+        batchfile.backup(batch_path)
+        batchfile.save_in_flight(batch, batch_path, {job.destination for job in planned})
+    except OSError as exc:
+        print(
+            f"warning: the batch could not be saved before the run ({exc}); a crash would lose it",
+            file=sys.stderr,
+        )
+
+
+def _save_quietly(batch: Batch, batch_path: Path) -> None:
+    try:
+        batchfile.save(batch, batch_path)
+    except OSError as exc:
+        print(f"error: the batch could not be saved: {exc}", file=sys.stderr)
+
+
+def _turnovers_written(batch: Batch, written: list[Deliverable]) -> list[Turnover]:
+    """The turnovers a run delivered something to, in batch order: the ones whose
+    stringout the app rebuilds after a run (`ui/run_controller.turnovers_written`)."""
+    names = {item.name for item in written if item.status == "done"}
+    ids = {row.turnover_id for row in batch.rows if any(item.name in names for item in row.deliverables)}
+    return [turnover for turnover in batch.turnovers if turnover.turnover_id in ids]
+
+
+def _write_run_reports(batch: Batch, root: Path, show_pattern: str) -> None:
+    """The QC log and the shot tracker, into the show's `_reports` (FR-10, UI_SPEC section
+    7), after the stringouts so the tracker can name them. A batch with no shot code has no
+    show to file them under, which is said rather than raised: the delivery is written."""
+    try:
+        log_path, tracker_path = exports.report_paths(batch, root, show_pattern=show_pattern)
+        exports.write_qc_log(batch, log_path)
+        exports.write_shot_tracker(batch, tracker_path)
+    except (OSError, ValueError) as exc:
+        print(f"error: the reports could not be written: {exc}", file=sys.stderr)
+        return
+    print(f"wrote {log_path}\nwrote {tracker_path}")
 
 
 def _qc(

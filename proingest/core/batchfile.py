@@ -13,9 +13,10 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
-from proingest.core import atomic
+from proingest.core import atomic, naming
 from proingest.core.models import Batch, Deliverable
 
 log = logging.getLogger(__name__)
@@ -89,6 +90,7 @@ def load(path: Path, reconcile: bool = True) -> Batch:
         batch = Batch.from_dict(data)
     except (KeyError, TypeError, ValueError) as exc:
         raise BatchFileError(f"batch file {path} could not be read: {exc}") from exc
+    _retire_re(batch)
     if reconcile:
         reconcile_with_filesystem(batch)
     return batch
@@ -101,6 +103,21 @@ def backup(path: Path) -> Path | None:
     destination = path.with_suffix(BACKUP_SUFFIX)
     shutil.copy2(path, destination)
     return destination
+
+
+def _retire_re(batch: Batch) -> None:
+    """A row saved before 2026-10-27 as `re`, the recon plate, read as `recon` (user, 2026-10-27:
+    "It's now recon"). Left as it was, the planner named it a plate under a new `re` name,
+    which nothing else builds (review, 2026-11-11). What it delivered keeps its old name."""
+    for row in batch.rows:
+        if row.identity is not None and row.identity.kind == naming.RETIRED_RECON_KIND:
+            log.info(
+                "%s was saved as %s, which is now %s",
+                row.identity.shot_code,
+                row.identity.elem,
+                naming.RECON_KIND,
+            )
+            row.identity = replace(row.identity, kind=naming.RECON_KIND)
 
 
 def reconcile_with_filesystem(batch: Batch) -> None:

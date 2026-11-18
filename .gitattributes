@@ -2,3 +2,8 @@
 # checkout must not give them CRLF endings.
 *.sh text eol=lf
 *.command text eol=lf
+
+# build/ffmpeg.lock.json pins LICENSE.ffmpeg.txt by its sha256, so no checkout may change its
+# line endings, or `fetch_ffmpeg.py --verify` fails on a Windows clone. The whole folder, so
+# the untracked binaries fetched into it and PROVENANCE.md (not pinned) are left alone too.
+proingest/resources/ffmpeg/* -text

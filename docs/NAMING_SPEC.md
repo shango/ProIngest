@@ -139,16 +139,21 @@ the sheet does not go looking for the rule behind one of them.
       <shotcode>_<elem>_ref_HD_v01.mp4
       <shotcode>_<elem>_audio_v01.wav
       <shotcode>_colorChart_01_4k_v01.exr     (keyed to the shot code, not an element)
-      <shotcode>_pl01_HDRI01_v01.exr          (the HDRI, copied as it is)
-      <shotcode>_pl01_HDRI01_v01.mp4          (its pre-render)
-      <shotcode>_pl01_LDRI01_v01.jpg          (or .png: an LDRI, copied as it is, and its .mp4)
+      <shotcode>_pl01_HDRI01_v01.mp4          (an HDRI's or an LDRI's pre-render; the EXR, JPG or
+                                               PNG itself is Ben's to deliver since 2026-10-30)
       <shotcode>_avidRef01_v01.mp4            (or .jpg or .png: an Avid reference, never an EXR;
       <shotcode>_meas01_v01.mp4                meas and recon the same)
     _reports/
+      turnover<num>_<MM>_<DD>_<YY>_<shooter>_SO_v01.mp4   (each turnover's stringout, section 3)
       shot_tracker_<batchname>_<date>.xlsx      (<date> is YYYYMMDD, so name order is date order)
       qc_ingest_log_<batchname>_<date>.xlsx
       fixit_report_<batchname>_<date>.html      (the Fix-it report for the colorist, UI_SPEC 6.3)
 ```
+
+**`<batchname>` in a report's name** has every path separator and every character Windows
+refuses in a filename (`<>:"/\|?*`) written as `_` (review, 2026-11-11): a batch named
+`melt/day1` made a folder, and one with a `:` could not be written on Windows. The three names
+are built in `naming.qc_log_xlsx`, `naming.shot_tracker_xlsx` and `naming.fixit_report_html`.
 
 **`User_Generated` and `User_Uploads`** (user, 2026-10-06; not in the shooters' spec) are made
 empty at the top of the delivery root by any run that delivers a turnover, when missing
@@ -174,6 +179,8 @@ elem      (?:(?P<plate>pl\d{2})_(?=wit))?(?P<type>pl|cp|el|wit)(?P<idx>\d{2})   
 res       (?P<res>4k|HD)
 ver       v(?P<ver>\d{2,})
 ```
+
+`<type>` also reads `re`, the recon plate before 2026-10-27, so a shot's old `MELT0001_re01_raw_4k_v02` still counts toward its next version. Nothing builds an `re` name, and a batch saved with an `re` row reads it as `recon` (`batchfile.load`; review, 2026-11-11).
 
 One anchored pattern per kind, tried in order. They are mutually exclusive because the literal kind segment differs, so a match is unambiguous. `<sc>` below stands for `shotcode_elem` joined with `_`, and `<shotcode>` for the shot code alone.
 

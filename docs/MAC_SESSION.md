@@ -530,3 +530,12 @@ Treat it as a working session with the editor rather than a delivery.
   plate with values above 1.0 (a CG or scene-linear EXR) and run it. In its reference mp4,
   do the bright areas clip to white (expected) or go black (a bug: ffmpeg's scale zeroed
   them on 6.1 in the review)? Note the ffmpeg version from About.
+- [ ] **The review of 2026-11-11, chunk E.** (1) Set a batch's delivery root to a folder, then
+  delete or unmount it, and click the delivery root: the chooser opens somewhere sensible, not
+  an error (it is no longer checked to exist first). (2) Start a scan of a turnover on a Drive
+  folder and pull the network (or quit Drive) mid scan, then close the window: it closes within
+  about 5 seconds, not 50.
+- [ ] **Stop and a dead worker reach ffmpeg (review 2026-11-11, chunk C).** Press Stop while a
+  reference mp4 encodes: its `ffmpeg` leaves Activity Monitor at once and the row reads stopped,
+  not failed. During a Run, `kill -9` one ProIngest worker: the others' `ffmpeg` processes end
+  with them and the retried jobs land.

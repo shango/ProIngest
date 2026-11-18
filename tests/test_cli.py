@@ -9,7 +9,7 @@ import OpenEXR
 import pytest
 
 from proingest.__main__ import _ProgressPrinter, main
-from proingest.core import batchfile, expiry, exr, qc, render
+from proingest.core import batchfile, expiry, exr, planner, qc, render
 from proingest.core.models import Batch, QCResult
 from tests.fixtures import color as color_fixtures
 from tests.fixtures import media as fixtures
@@ -101,6 +101,79 @@ class TestScanCommand:
         loaded = batchfile.load(target.with_suffix(".pibatch"))
         assert loaded.name == "melt"
         assert len(loaded.rows) == 1
+
+    def test_a_saved_batch_with_no_name_is_named_for_its_file(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11: it kept `untitled`, as the UI does not, and two untitled
+        batches on one day wrote their reports over each other's."""
+        folder = tmp_path / FOLDER
+        fixtures.make_turnover(folder, shots=1, frames=4)
+        target = tmp_path / "melt_day1.pibatch"
+
+        main(["scan", str(folder), "--save", str(target)])
+        assert batchfile.load(target).name == "melt_day1"
+
+    def test_a_given_name_still_wins_over_the_file(self, tmp_path: Path) -> None:
+        folder = tmp_path / FOLDER
+        fixtures.make_turnover(folder, shots=1, frames=4)
+        target = tmp_path / "melt_day1.pibatch"
+
+        main(["scan", str(folder), "--save", str(target), "--name", "melt"])
+        assert batchfile.load(target).name == "melt"
+
+
+class TestARunStoppedPartWay:
+    """Review, 2026-11-11: nothing wrote the batch between the plan and the results, so a
+    Ctrl-C mid run left rows with no deliverables on disk and the next run rendered the
+    landed shots again at v02. The UI fixed this on 2026-11-08 (`_record_in_flight`)."""
+
+    def scanned(self, tmp_path: Path) -> Path:
+        folder = tmp_path / FOLDER
+        fixtures.make_turnover(folder, shots=1, frames=4)
+        rules = fixtures.write_rules_file(tmp_path / "rules.json")
+        batch_path = tmp_path / "batch.pibatch"
+        assert main(["scan", str(folder), "--rules", str(rules), "--save", str(batch_path)]) == 0
+        return batch_path
+
+    def test_what_landed_before_a_ctrl_c_is_not_rendered_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        batch_path = self.scanned(tmp_path)
+        delivery = tmp_path / "delivery"
+
+        def land_then_interrupt(jobs: list[planner.DeliverableJob], **_: object) -> list[object]:
+            for job in jobs:
+                job.destination.parent.mkdir(parents=True, exist_ok=True)
+                if job.destination.suffix:
+                    job.destination.write_bytes(b"landed")
+                else:
+                    job.destination.mkdir()
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(render, "execute", land_then_interrupt)
+        assert main(["run", str(batch_path), "--delivery-root", str(delivery)]) == 130
+        assert "stopped" in capsys.readouterr().err
+
+        saved = batchfile.load(batch_path, reconcile=False)
+        assert any(row.deliverables for row in saved.rows)
+        assert main(["run", str(batch_path), "--delivery-root", str(delivery), "--dry-run"]) == 0
+        out = capsys.readouterr().out
+        assert "_v02" not in out
+        assert "nothing to render" in out
+
+    def test_the_plan_is_on_disk_before_the_first_job_starts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_path = self.scanned(tmp_path)
+        seen: list[set[str]] = []
+
+        def look(jobs: list[planner.DeliverableJob], **_: object) -> list[object]:
+            on_disk = batchfile.load(batch_path, reconcile=False)
+            seen.append({item.status for row in on_disk.rows for item in row.deliverables})
+            return []
+
+        monkeypatch.setattr(render, "execute", look)
+        main(["run", str(batch_path), "--delivery-root", str(tmp_path / "delivery")])
+        assert seen == [{"rendering"}]
 
     def test_scans_several_folders(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         first = tmp_path / "turnover001_02_23_2026_dan"
@@ -207,6 +280,20 @@ class TestRunCommand:
         assert (delivery / "User_Generated").is_dir() and (delivery / "User_Uploads").is_dir()
         assert "written" in out
         assert not list(shot.glob("*.part"))
+
+    def test_a_run_writes_the_stringout_and_the_reports(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11: a finished CLI run wrote no stringout, QC log or tracker,
+        which the app's Run writes at the end of every delivery (UI_SPEC section 7, FR-10)."""
+        batch_path = self.scanned(tmp_path)
+        delivery = tmp_path / "delivery"
+        assert main(["run", str(batch_path), "--delivery-root", str(delivery)]) == 0
+
+        reports = delivery / "MELT" / "_reports"
+        names = sorted(path.name for path in reports.iterdir())
+        assert any(name.startswith("qc_ingest_log_") for name in names)
+        assert any(name.startswith("shot_tracker_") for name in names)
+        assert any(name.endswith(".mp4") for name in names), names
+        assert batchfile.load(batch_path).turnovers[0].stringout is not None
 
     def test_the_run_is_recorded_back_into_the_batch_file(self, tmp_path: Path) -> None:
         batch_path = self.scanned(tmp_path)

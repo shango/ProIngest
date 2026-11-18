@@ -464,6 +464,16 @@ class TestAnErrorHoldsOneShot:
         assert planner.held_turnovers(batch) == {"t1"}
         assert planner.plan_batch(batch, tmp_path) == []
 
+    @pytest.mark.parametrize("rule_id", ["QC-001", "QC-002", "QC-004"])
+    def test_a_turnover_with_nothing_to_deliver_holds_the_rows_it_kept(
+        self, rule_id: str, tmp_path: Path
+    ) -> None:
+        """Review, 2026-11-11 (C9): a re-scan that found no EDL keeps the old rows (UI_SPEC
+        section 15), and Fix-it says every clip is held back, so none of them renders."""
+        batch = self.batch(row(), turnover_qc=[QCResult(rule_id, "error", "turnover", "no EDL")])
+        assert planner.held_turnovers(batch) == {"t1"}
+        assert planner.plan_batch(batch, tmp_path) == []
+
     def test_any_other_turnover_error_holds_nothing(self, tmp_path: Path) -> None:
         said = [QCResult("QC-071", "error", "turnover", "the ALE does not match")]
         assert planner.plan_batch(self.batch(row(), turnover_qc=said), tmp_path)
@@ -759,6 +769,51 @@ class TestTheNextRun:
         assert {job.version for job in jobs} == {2}
         assert not batch.rows[0].rerun
         assert batch.rows[0].delivered_range == batch.rows[0].current
+
+
+class TestAHoldKeepsWhatWasDelivered:
+    """Review, 2026-11-11 (C1): a delivered row that owes nothing for one Run, skipped, held
+    by an error, or in a turnover held back, keeps its record, so the Run after it does not
+    write v02 of a shot that is already delivered."""
+
+    def delivered(self, tmp_path: Path) -> Batch:
+        batch = Batch(rows=[row()], turnovers=[Turnover("t1", tmp_path / "turnover")])
+        planner.plan_batch(batch, tmp_path)
+        for item in batch.rows[0].deliverables:
+            item.status = "done"
+            item.path.parent.mkdir(parents=True, exist_ok=True)
+            item.path.mkdir() if item.kind == "raw_dir" else item.path.touch()
+        return batch
+
+    def assert_still_delivered(self, batch: Batch, tmp_path: Path) -> None:
+        shot = batch.rows[0]
+        assert [item.status for item in shot.deliverables] == ["done"] * 4
+        assert shot.delivered_range == shot.current
+        assert planner.plan_batch(batch, tmp_path) == []
+        assert [r.rule_id for r in shot.qc] == ["QC-061"]
+
+    def test_skipped_then_put_back(self, tmp_path: Path) -> None:
+        batch = self.delivered(tmp_path)
+        batch.rows[0].skipped = True
+        assert planner.plan_batch(batch, tmp_path) == []
+        batch.rows[0].skipped = False
+        self.assert_still_delivered(batch, tmp_path)
+
+    def test_held_by_an_error_for_one_run(self, tmp_path: Path) -> None:
+        """Turnover161: a new EDL with no AMF held the shot by QC-046 for one Run."""
+        batch = self.delivered(tmp_path)
+        batch.rows[0].qc = [QCResult("QC-046", "error", "row", "no input transform")]
+        assert planner.plan_batch(batch, tmp_path) == []
+        batch.rows[0].qc = []
+        self.assert_still_delivered(batch, tmp_path)
+
+    @pytest.mark.parametrize("rule_id", ["QC-069", "QC-001"])
+    def test_its_turnover_held_for_one_run(self, rule_id: str, tmp_path: Path) -> None:
+        batch = self.delivered(tmp_path)
+        batch.turnovers[0].qc = [QCResult(rule_id, "error", "turnover", "the folder is gone")]
+        assert planner.plan_batch(batch, tmp_path) == []
+        batch.turnovers[0].qc = []
+        self.assert_still_delivered(batch, tmp_path)
 
 
 class TestOneVersionPerShotPerRun:

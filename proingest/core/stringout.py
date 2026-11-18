@@ -259,7 +259,7 @@ def plan(
         )
     number, month, day, year = (int(value) for value in fields if value is not None)
     try:
-        session = scan.read_session(turnover, batch.project_rate, show_pattern)
+        session = scan.read_session(turnover, batch.project_rate)
     except clf.ColorSessionError as exc:
         raise StringoutError(str(exc)) from exc
     events = sorted(session.events, key=lambda event: event.record_in)

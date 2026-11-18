@@ -147,7 +147,7 @@ class TestReadFinalEdl:
 
     def test_drop_frame_is_refused_rather_than_misread(self, tmp_path: Path) -> None:
         text = FINAL_EDL.replace("01:00:00:08", "01:00:00;08")
-        with pytest.raises(clf.ColorSessionError, match="QC-027"):
+        with pytest.raises(clf.ColorSessionError, match="drop-frame timecode"):
             clf.read_final_edl(edl(tmp_path, text), RATE_24)
 
     def test_an_edl_with_no_video_events_is_refused(self, tmp_path: Path) -> None:
@@ -563,3 +563,96 @@ class TestAMotionEffectUnderADissolve:
         events = clf.read_final_edl(path, RATE_24)
         incoming = next(event for event in events if event.reel == "INREEL")
         assert incoming.speed is None and not incoming.retimed(RATE_24)
+
+    DISSOLVE = (
+        "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+        "001  Master   V     C        00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+        "M2   Master         000.0                00:00:10:00\n"
+        "* FROM CLIP NAME: A.MP4\n\n"
+        "002  Master   V     C        00:00:20:00 00:00:20:00 01:00:10:00 01:00:10:00  \n"
+        "002  Master   V     D    024 00:00:30:00 00:00:40:00 01:00:10:00 01:00:20:00  \n"
+        "M2   Master         000.0                00:00:20:00\n"
+        "* FROM CLIP NAME: A.MP4\n"
+        "* TO CLIP NAME: B.MP4\n"
+    )
+    """Resolve writes the reel `Master` for every camera clip (turnover161's SHOT3012), so the
+    reel cannot tell the outgoing clip's M2 from the incoming one's: the entry timecode does."""
+
+    def test_a_frozen_clip_dissolving_out_does_not_freeze_the_one_coming_in(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(self.DISSOLVE)
+        outgoing, incoming = clf.read_final_edl(path, RATE_24)
+        assert outgoing.freeze
+        assert incoming.speed is None and not incoming.freeze
+
+    def test_the_incoming_clip_s_own_m2_is_its_own(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(self.DISSOLVE + "M2   Master         048.0                00:00:30:00\n")
+        _, incoming = clf.read_final_edl(path, RATE_24)
+        assert incoming.speed == 48 and incoming.retimed(RATE_24)
+
+
+class TestADissolveToBlack:
+    """Review, 2026-11-11: CMX writes a fade out as the clip held for no frames, then a
+    dissolve to the reel `BL` under the fading clip's `FROM CLIP NAME`. No real Resolve
+    export of one has been seen; this is the CMX convention."""
+
+    EDL = (
+        "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+        "001  Master   V     C        00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+        "* FROM CLIP NAME: A.MP4\n\n"
+        "002  Master   V     C        00:00:30:00 00:00:40:00 01:00:10:00 01:00:20:00  \n"
+        "* FROM CLIP NAME: B.MP4\n\n"
+        "003  Master   V     C        00:00:40:00 00:00:40:00 01:00:20:00 01:00:20:00  \n"
+        "003  BL       V     D    024 00:00:00:00 00:00:01:00 01:00:20:00 01:00:21:00  \n"
+        "* FROM CLIP NAME: B.MP4\n\n"
+        "004  Master   V     C        00:00:50:00 00:01:00:00 01:00:21:00 01:00:31:00  \n"
+        "* FROM CLIP NAME: C.MP4\n"
+    )
+
+    def test_black_is_no_event_and_takes_no_place(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(self.EDL)
+        events = clf.read_final_edl(path, RATE_24)
+        assert [(event.clip_name, event.position) for event in events] == [
+            ("A.MP4", 0),
+            ("B.MP4", 1),
+            ("C.MP4", 2),
+        ]
+
+    def test_a_dissolve_up_from_black_is_the_clip_coming_in(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+            "001  BL       V     C        00:00:00:00 00:00:00:00 01:00:00:00 01:00:00:00  \n"
+            "001  Master   V     D    024 00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+            "* TO CLIP NAME: A.MP4\n"
+        )
+        (event,) = clf.read_final_edl(path, RATE_24)
+        assert (event.clip_name, event.position) == ("A.MP4", 0)
+
+
+class TestTheEdlText:
+    """Review, 2026-11-11: how the EDL's bytes and a drop-frame timecode are read."""
+
+    def test_drop_frame_says_so_in_a_sentence(self, tmp_path: Path) -> None:
+        text = FINAL_EDL.replace("01:00:00:08", "01:00:00;08")
+        with pytest.raises(clf.ColorSessionError) as raised:
+            clf.read_final_edl(edl(tmp_path, text), RATE_24)
+        assert "event 001 has drop-frame timecode 01:00:00;08," in str(raised.value)
+        assert "is not supported" not in str(raised.value)
+
+    def test_a_utf8_bom_does_not_lose_the_first_event(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_bytes(("﻿" + FINAL_EDL.split("\n", 3)[3]).encode("utf-8"))
+        assert [event.event_id for event in clf.read_final_edl(path, RATE_24)] == ["001", "002"]
+
+    def test_an_accented_name_keeps_its_accent(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_bytes(FINAL_EDL.replace("MELT0001_pl01.mov", "Café.mov").encode("utf-8"))
+        assert clf.read_final_edl(path, RATE_24)[0].clip_name == "Café.mov"
+
+    def test_a_windows_code_page_name_keeps_its_accent(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_bytes(FINAL_EDL.replace("MELT0001_pl01.mov", "Café.mov").encode("cp1252"))
+        assert clf.read_final_edl(path, RATE_24)[0].clip_name == "Café.mov"

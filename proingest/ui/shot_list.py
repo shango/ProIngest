@@ -99,6 +99,14 @@ def source_of(index: ModelIndex) -> tuple[ShotListModel, ModelIndex]:
     return cast(ShotListModel, model), index
 
 
+def _reading_order(index: ModelIndex) -> tuple[int, int, int]:
+    """(turnover, shot, column) for a proxy index; a heading reads before its shots."""
+    parent = index.parent()
+    if not parent.isValid():
+        return (index.row(), -1, index.column())
+    return (parent.row(), index.row(), index.column())
+
+
 def scrolled_by(widget: QWidget | None) -> int:
     """How far right the view holding a cell has scrolled, or zero if it cannot.
 
@@ -438,6 +446,9 @@ class ShotListView(QTreeView):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.header()
         header.setStretchLastSection(True)
+        # The frozen overlay draws the first columns where they are; a dragged one would
+        # slide under it (review, 2026-11-11).
+        header.setSectionsMovable(False)
         for column, spec in enumerate(COLUMNS):
             self.setColumnWidth(column, spec.width)
 
@@ -724,7 +735,10 @@ class ShotListView(QTreeView):
             if reason is None:
                 return
         for row in rows:
-            self.shot_model.set_skipped(self.shot_model.index_for_row(row), skipped, reason)
+            # Its own reason first, kept from an earlier skip (review, 2026-11-11).
+            self.shot_model.set_skipped(
+                self.shot_model.index_for_row(row), skipped, row.skip_reason or reason
+            )
 
     def ask_turnover_skip_reason(self, turnover: Turnover) -> str | None:
         """Skip Turnover's prompt, its own method for the same reason as `ask_skip_reason`."""
@@ -780,15 +794,24 @@ class ShotListView(QTreeView):
 
         Wrapping rather than stopping: section 4 wraps to the next row's first editable
         cell, and the end of the last row is the same move made at the end of the list.
+
+        From a cell nobody edits (Source, the status dot, a heading) it is the next editable
+        cell in reading order, so the cursor stays on its row (review, 2026-11-11: it went
+        to the list's first cell and scrolled to the top).
         """
         cells = self._editable_cells()
         if not cells:
             return None
         current = self.currentIndex()
         position = next((at for at, cell in enumerate(cells) if cell == current), None)
-        if position is None:
+        if position is not None:
+            return cells[(position + (1 if forward else -1)) % len(cells)]
+        if not current.isValid():
             return cells[0]
-        return cells[(position + (1 if forward else -1)) % len(cells)]
+        here = _reading_order(current)
+        if forward:
+            return next((cell for cell in cells if _reading_order(cell) > here), cells[0])
+        return next((cell for cell in reversed(cells) if _reading_order(cell) < here), cells[-1])
 
     def _editable_cells(self) -> list[QModelIndex]:
         """Every editable cell the list is showing, in reading order.

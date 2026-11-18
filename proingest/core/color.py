@@ -36,6 +36,8 @@ import numpy as np
 import numpy.typing as npt
 import PyOpenColorIO as ocio
 
+from proingest.core import atomic
+
 
 class ColorError(RuntimeError):
     """A color space that does not exist, or pixels that cannot be transformed."""
@@ -360,7 +362,7 @@ def _uncached_config() -> ocio.Config:
 def _write_lut(destination: Path, lines: list[str]) -> Path:
     temp = destination.with_name(f".{destination.name}.part")
     temp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    temp.replace(destination)
+    atomic.replace(temp, destination)
     return destination
 
 

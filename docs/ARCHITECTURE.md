@@ -112,8 +112,9 @@ build/
    paths, the version resolved against the delivery folder now, not at scan.
 8. `render.execute` (on `ui/runner.py`'s thread) runs the jobs in a spawn `ProcessPoolExecutor`.
    Each worker renders to the `.part`, runs `qc.run_phase_b` there, and renames only on pass. The
-   plate branch applies the OCIO chain in numpy before the resize; the view branch hands ffmpeg
-   one `lut3d` (COLOR_AND_FORMAT section 1).
+   plate branch applies the OCIO chain in numpy after the resize (ffmpeg scales a container on
+   the decode, `core/resize.py` an EXR's frames); the view branch hands ffmpeg one `lut3d`
+   (COLOR_AND_FORMAT sections 1 and 7).
 9. `render.apply_results` writes the records back onto the rows and runs QC-150 and QC-151.
    `exports.write_qc_log` and `exports.write_shot_tracker` then run on the background thread,
    after a run or on Export.
@@ -123,7 +124,9 @@ build/
 - Process pool for jobs (ffmpeg is already multi-threaded; EXR writing is CPU bound in numpy and OpenEXR, so processes not threads).
 - One coordinator thread in the UI process drains the progress queue and emits Qt signals.
 - Jobs for one row may run in parallel. The EXR 4k and HD passes for one row are separate jobs.
-- Cancellation: a shared `multiprocessing.Event`; workers check between frames and terminate the ffmpeg child.
+- Cancellation: a shared `multiprocessing.Event`; workers check it between frames, and every ffmpeg child a worker waits on (a decode, a reference encode, an audio extract, a JPG) is killed when it is set (`ffmpeg.set_cancel`). A job stopped that way is skipped, not failed.
+- A decode that goes `DECODE_TIMEOUT` seconds without a frame (a read stalled on a slow mount) is killed and fails its job, rather than hanging the worker.
+- A worker that dies breaks the pool, which terminates the others. Their ffmpeg children die with them: on macOS a worker kills its children on SIGTERM, on Windows every child is in a kill-on-close job object (`ffmpeg._join_job`). The retry round also waits longer (`atomic.LONG_PATIENCE`) for a `.part` that is still held.
 
 ## Batch file
 

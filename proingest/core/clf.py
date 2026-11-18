@@ -29,7 +29,7 @@ from pathlib import Path
 
 import PyOpenColorIO as ocio
 
-from proingest.core import color, frames, naming
+from proingest.core import color, frames
 from proingest.core.models import (
     FrameRate,
     GradeLook,
@@ -250,9 +250,7 @@ def _timecode_span(media: MediaInfo | None) -> tuple[int, int] | None:
     return media.start_timecode, media.start_timecode + media.frame_count - 1
 
 
-def load_session(
-    edl_path: Path, rate: FrameRate, show_pattern: str = naming.DEFAULT_SHOW_PATTERN
-) -> ColorSession:
+def load_session(edl_path: Path, rate: FrameRate) -> ColorSession:
     """Read the final EDL. It is the whole session as far as this tool is concerned."""
     return ColorSession(edl_path=edl_path, events=read_final_edl(edl_path, rate))
 
@@ -296,9 +294,16 @@ def read_final_edl(path: Path, rate: FrameRate) -> list[ConformEvent]:
     both has the picture event for the same cut anyway.
     """
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        data = path.read_bytes()
     except OSError as exc:
         raise ColorSessionError(f"could not read {path}: {exc}") from exc
+    try:
+        # `-sig` drops a byte order mark, which otherwise hides event 001 from `_EVENT_HEAD`.
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # An EDL saved on Windows in its code page: decoding it as UTF-8 and dropping what
+        # failed turned `Café.mov` into `Caf.mov` (review, 2026-11-11).
+        text = data.decode("cp1252", errors="replace")
 
     events: list[ConformEvent] = []
     pending: _Event | None = None
@@ -311,7 +316,11 @@ def read_final_edl(path: Path, rate: FrameRate) -> list[ConformEvent]:
                 continue
             if pending is not None:
                 _place(events, pending.build(path, rate))
-            pending = _Event(head) if _is_video(head["channel"]) else None
+            # The second line of a transition: the first was the outgoing clip.
+            outgoing = (
+                pending.head if pending is not None and pending.head["event"] == head["event"] else None
+            )
+            pending = _Event(head, outgoing) if _is_video(head["channel"]) else None
             continue
         if pending is not None:
             pending.comment(line)
@@ -338,8 +347,12 @@ _FROM_CLIP = re.compile(r"^\*\s*FROM CLIP NAME:\s*(?P<name>.+?)\s*$", re.IGNOREC
 _TO_CLIP = re.compile(r"^\*\s*TO CLIP NAME:\s*(?P<name>.+?)\s*$", re.IGNORECASE)
 """The incoming clip of a transition. Under a dissolve's incoming event `FROM CLIP NAME` names
 the outgoing clip, so this one names the event (review, 2026-11-08)."""
-_MOTION = re.compile(r"^M2\s+(?P<reel>\S+)\s+(?P<speed>-?\d+(?:\.\d+)?)\s+")
+_MOTION = re.compile(
+    r"^M2\s+(?P<reel>\S+)\s+(?P<speed>-?\d+(?:\.\d+)?)\s+(?P<entry>\d{1,2}:\d{2}:\d{2}[:;]\d{2})"
+)
 """A motion effect: `M2   AX   000.0   00:00:40:10`, reel, speed in frames a second, entry."""
+BLACK_REELS = frozenset({"BL", "BLACK"})
+"""CMX's reel for black: the far side of a fade, which conforms nothing."""
 
 
 def _same_event_audio(pending: _Event | None, head: re.Match[str]) -> bool:
@@ -355,44 +368,38 @@ def _is_video(channel: str) -> bool:
 class _Event:
     """One event under construction: the head line, then the comments under it."""
 
-    def __init__(self, head: re.Match[str]) -> None:
+    def __init__(self, head: re.Match[str], outgoing: re.Match[str] | None = None) -> None:
         self.head = head
+        self.outgoing = outgoing
+        """The transition's first line, the outgoing clip held for no frames, when this is its second."""
         self.clip_name = ""
         self.named_by_to = False
-        self.speed: float | None = None
+        self.motions: list[re.Match[str]] = []
 
     def comment(self, line: str) -> None:
         from_clip = _FROM_CLIP.match(line)
         to_clip = _TO_CLIP.match(line)
         motion = _MOTION.match(line)
         if motion is not None:
-            # Under a dissolve the outgoing clip's M2 follows the incoming event; it is the
-            # incoming clip's only when it names the same reel (review, 2026-11-11).
-            if motion["reel"] == self.head["reel"]:
-                self.speed = float(motion["speed"])
+            self.motions.append(motion)
         elif to_clip is not None:
             self.clip_name, self.named_by_to = to_clip["name"], True
         elif from_clip is not None and not self.named_by_to:
             self.clip_name = from_clip["name"]
 
     def build(self, path: Path, rate: FrameRate) -> list[ConformEvent]:
-        """The event, or nothing for a zero-length one: the outgoing side of a dissolve
-        is written as a cut that covers no frames, and it conforms nothing."""
+        """The event, or nothing for a zero-length one or black: the outgoing side of a
+        dissolve is written as a cut that covers no frames, the far side of a fade is the reel
+        `BL`, and neither conforms anything or takes a place on the timeline."""
         head = self.head
-        found = _TIMECODE.findall(head["rest"])
-        if len(found) < 4:
-            raise ColorSessionError(f"{path}: event {head['event']} states {len(found)} timecodes, not four")
-        try:
-            times = [frames.timecode_to_frames(value, rate.as_float()) for value in found[-4:]]
-        except ValueError as exc:
-            raise ColorSessionError(f"{path}: event {head['event']} has {exc}") from exc
-        source_in, source_out, record_in, record_out = times
+        source_in, source_out, record_in, record_out = _times(path, head, rate)
         day = frames.frames_per_day(rate.as_float())
         # An event that runs through midnight ends on the next day's clock (review, 2026-11-11).
         source_out = frames.unwrap(source_out, source_in, day)
         record_out = frames.unwrap(record_out, record_in, day)
-        if source_out <= source_in:
+        if source_out <= source_in or head["reel"].upper() in BLACK_REELS:
             return []
+        speed = self._speed(path, rate, source_in)
         return [
             ConformEvent(
                 event_id=head["event"],
@@ -402,7 +409,55 @@ class _Event:
                 source_out=source_out - 1,
                 record_in=record_in,
                 record_out=record_out - 1,
-                speed=self.speed,
-                freeze=self.speed == 0,
+                speed=speed,
+                freeze=speed == 0,
             )
         ]
+
+    def _speed(self, path: Path, rate: FrameRate, source_in: int) -> float | None:
+        """This event's M2, of those under it.
+
+        Under a dissolve the outgoing clip's M2 follows the incoming event too, and Resolve
+        writes the reel `Master` for every camera clip, so the reel cannot say whose it is: a
+        frozen clip dissolving out froze the one coming in (review, 2026-11-11). The M2's
+        entry is the source In of the line it moves, so it is this event's when it is this
+        event's source In, the outgoing clip's when it is the outgoing line's, and the reel
+        decides only when the entry is both or neither."""
+        outgoing_in = _times(path, self.outgoing, rate)[0] if self.outgoing is not None else None
+        speed = None
+        for motion in self.motions:
+            try:
+                entry = frames.timecode_to_frames(motion["entry"], rate.as_float())
+            except ValueError as exc:
+                raise ColorSessionError(
+                    _timecode_problem(path, self.head, motion["entry"], exc, rate)
+                ) from exc
+            mine, theirs = entry == source_in, entry == outgoing_in
+            if mine if mine != theirs else motion["reel"] == self.head["reel"]:
+                speed = float(motion["speed"])
+        return speed
+
+
+def _times(path: Path, head: re.Match[str], rate: FrameRate) -> list[int]:
+    """An event line's source in and out and record in and out, as frames."""
+    found = _TIMECODE.findall(head["rest"])
+    if len(found) < 4:
+        raise ColorSessionError(f"{path}: event {head['event']} states {len(found)} timecodes, not four")
+    times = []
+    for value in found[-4:]:
+        try:
+            times.append(frames.timecode_to_frames(value, rate.as_float()))
+        except ValueError as exc:
+            raise ColorSessionError(_timecode_problem(path, head, value, exc, rate)) from exc
+    return times
+
+
+def _timecode_problem(path: Path, head: re.Match[str], value: str, exc: ValueError, rate: FrameRate) -> str:
+    """A timecode the EDL cannot be read past, as a sentence. Drop-frame has no place at the
+    asserted 24, so it is said as such rather than as the QC-027 a file's timecode gets."""
+    if ";" in value:
+        return (
+            f"{path}: event {head['event']} has drop-frame timecode {value}, "
+            f"which a {rate.nominal()} fps project cannot carry"
+        )
+    return f"{path}: event {head['event']}: {exc}"

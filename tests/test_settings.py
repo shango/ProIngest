@@ -214,3 +214,97 @@ class TestTheLastFolder:
         """A wrong guess opens somewhere plausible and empty, which reads as the folder
         being wrong rather than as nothing having been chosen yet."""
         assert settings.AppSettings().last_folder == ""
+
+
+class TestANumberOutOfRange:
+    """Review, 2026-11-11: a number of the right type but outside what the Settings page
+    accepts (a hand edit) reads back as its default, the same as a wrong type."""
+
+    @pytest.mark.parametrize(
+        ("key", "bad"),
+        [
+            ("workers", 0),
+            ("workers", 33),
+            ("reference_crf", -1),
+            ("reference_crf", 52),
+            ("exr_compression_level", -1),
+            ("exr_compression_level", 201),
+        ],
+    )
+    def test_it_reads_as_the_default(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, key: str, bad: int
+    ) -> None:
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({key: bad, "show_pattern": "[A-Z]{4}"}))
+        with caplog.at_level(logging.WARNING):
+            loaded = settings.load(path)
+        assert getattr(loaded, key) == getattr(settings.AppSettings(), key)
+        assert loaded.show_pattern == "[A-Z]{4}"
+        assert key in caplog.text
+
+    @pytest.mark.parametrize(
+        ("key", "edge"), [("workers", 1), ("workers", 32), ("reference_crf", 0), ("reference_crf", 51)]
+    )
+    def test_the_edges_are_kept(self, tmp_path: Path, key: str, edge: int) -> None:
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({key: edge}))
+        assert getattr(settings.load(path), key) == edge
+
+    def test_the_ranges_are_the_settings_pages(self) -> None:
+        """One range per field: the page's spin box and the loader must agree."""
+        from proingest.ui import settings_form
+
+        fields = {f.key: f for section in settings_form.sections() for f in section.fields}
+        for name, (low, high) in settings.RANGES.items():
+            field = fields[f"app.{name}"]
+            assert (field.minimum, field.maximum) == (low, high), name
+
+
+class TestASaveThatCannotFinish:
+    """Review, 2026-11-11: on Windows a settings.json something holds open refused the
+    rename once and left `settings.json.part` beside it."""
+
+    def test_a_held_file_is_waited_for(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from proingest.core import atomic
+
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0,))
+        path = tmp_path / "settings.json"
+        real = Path.replace
+        refusals = iter([PermissionError("held")])
+
+        def replace_once_refused(self: Path, target: Path) -> Path:
+            for refusal in refusals:
+                raise refusal
+            return real(self, target)
+
+        monkeypatch.setattr(Path, "replace", replace_once_refused)
+        settings.save(settings.AppSettings(window_geometry="new"), path)
+        assert settings.load(path).window_geometry == "new"
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_a_rename_that_never_succeeds_leaves_no_temp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from proingest.core import atomic
+
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0,))
+
+        def refuse(self: Path, target: Path) -> Path:
+            raise PermissionError("held")
+
+        monkeypatch.setattr(Path, "replace", refuse)
+        with pytest.raises(OSError):
+            settings.save(settings.AppSettings(), tmp_path / "settings.json")
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_write_that_fails_leaves_no_temp(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        real = Path.write_text
+
+        def write_half(self: Path, data: str, *args: object, **kwargs: object) -> int:
+            real(self, data[:5], encoding="utf-8")
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Path, "write_text", write_half)
+        with pytest.raises(OSError):
+            settings.save(settings.AppSettings(), tmp_path / "settings.json")
+        assert list(tmp_path.iterdir()) == []

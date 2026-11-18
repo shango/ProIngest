@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +20,11 @@ DEFAULT_SHOW_PATTERN = r"[A-Z]{2,6}"
 
 ELEMENT_TYPES = ("pl", "cp", "el", "wit")
 """`re`, the recon plate, was retired for `recon` (user, 2026-10-27): `RECON_KIND`."""
+
+RETIRED_RECON_KIND = "re"
+"""The recon plate's kind before 2026-10-27. Never built; a name with it still reads back
+(`parse_output_name`) so an old `MELT0001_re01_raw_4k_v02` counts as a version (review,
+2026-11-11), and a batch saved with it reads it as `RECON_KIND` (`batchfile.load`)."""
 AUX_NAMES = ("colorChart", "mirrorBall", "greyBall", "sizeRef")
 
 CLIP_TYPES = ELEMENT_TYPES + AUX_NAMES
@@ -145,11 +151,13 @@ class ShotIdentity:
     def show(self) -> str:
         """`MELT` out of `MELT0001`, which is the delivery's top folder.
 
-        Taken off the shot code rather than carried, because a shot code is letters then
+        Taken off the shot code rather than carried, because a shot code is a show then
         four digits by grammar (NAMING_SPEC section 1) and carrying it would be a second
-        place for the two to disagree.
+        place for the two to disagree. Everything before the four digits, not the code
+        with its digits stripped: a custom show pattern may allow a digit, and `AB10001`
+        is show `AB1` as `parse_shot_code` reads it (review, 2026-11-11).
         """
-        return self.shot_code.rstrip("0123456789")
+        return self.shot_code[:-4]
 
     @property
     def is_still(self) -> bool:
@@ -414,6 +422,39 @@ def reports_dir(delivery_root: Path, show: str) -> Path:
     return delivery_root / show / "_reports"
 
 
+REPORT_DATE = "%Y%m%d"
+"""The `<date>` in a report's name: `YYYYMMDD`, so a report that sorts by name sorts by date.
+Not the turnover's two digit dates, which are for turnover-dated names only (user, 2026-10-05)."""
+
+_UNSAFE_IN_A_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+"""A path separator, a character Windows refuses in a filename, or a control character."""
+
+
+def report_batch_name(name: str) -> str:
+    """A batch's name as it goes into a report's filename: anything that would make a folder
+    (`melt/day1`) or that Windows refuses (`<>:"/\\|?*`) becomes `_` (review, 2026-11-11)."""
+    return _UNSAFE_IN_A_NAME.sub("_", name)
+
+
+def _report(prefix: str, batch_name: str, when: date, suffix: str) -> str:
+    return f"{prefix}_{report_batch_name(batch_name)}_{when.strftime(REPORT_DATE)}{suffix}"
+
+
+def qc_log_xlsx(batch_name: str, when: date) -> str:
+    """`qc_ingest_log_<batch>_<YYYYMMDD>.xlsx`, NAMING_SPEC section 5."""
+    return _report("qc_ingest_log", batch_name, when, ".xlsx")
+
+
+def shot_tracker_xlsx(batch_name: str, when: date) -> str:
+    """`shot_tracker_<batch>_<YYYYMMDD>.xlsx`, NAMING_SPEC section 5."""
+    return _report("shot_tracker", batch_name, when, ".xlsx")
+
+
+def fixit_report_html(batch_name: str, when: date) -> str:
+    """`fixit_report_<batch>_<YYYYMMDD>.html`, beside the two spreadsheets (NAMING_SPEC section 5)."""
+    return _report("fixit_report", batch_name, when, ".html")
+
+
 USER_FOLDERS = ("User_Generated", "User_Uploads")
 """Two empty folders at the top of the delivery root for the user's own files (user,
 2026-10-06). The tool makes them and never reads, writes or removes anything inside."""
@@ -455,7 +496,10 @@ class ParsedOutput:
 def _output_patterns(show_pattern: str) -> list[tuple[OutputKind, re.Pattern[str]]]:
     """One anchored pattern per kind. Mutually exclusive on the literal kind segment."""
     shot = rf"(?P<show>{show_pattern})(?P<shot>\d{{4}})"
-    sc = rf"{shot}_(?:(?P<plate>pl\d{{2}})_(?={WITNESS_KIND}))?(?P<type>{_TYPES})(?P<idx>\d{{2}})"
+    # `re` is read and never built (`RETIRED_RECON_KIND`); `recon01` cannot match it, since
+    # the two digits must follow `re` directly.
+    types = f"{_TYPES}|{RETIRED_RECON_KIND}"
+    sc = rf"{shot}_(?:(?P<plate>pl\d{{2}})_(?={WITNESS_KIND}))?(?P<type>{types})(?P<idx>\d{{2}})"
     # At least two digits and four: `_ver` and `frame_in_sequence` write more past 99 and 9999.
     v = r"v(?P<ver>\d{2,})"
     res = r"(?P<res>4k|HD)"

@@ -128,8 +128,9 @@ source encoding  ->  ACES2065-1  ->  the AMF's looks, in order  ->  linear ACESc
 - **A look marked `applied="true"`** is already in the media and is skipped.
 - **A clip whose AMF names no CLF** is one Ben left ungraded: QC-009, **info** since 2026-09-28,
   and it renders through its input transform and the Reference Gamut Compress alone.
-- **No AMF in the turnover grades any clip** is QC-008, because then nothing names an input
-  transform.
+- **A clip no AMF grades** renders ungraded through the CSV's `Input Color Space` (QC-009), and
+  is held by QC-046 only when the CSV gives no `Input Color Space` either, so nothing names an
+  input transform. QC-008, which held a turnover with no AMF, is retired (2026-10-07).
 - **An HDRI row** (`Shot Type` `HDRI`) delivers its pre-render as an mp4, and not its EXR, which
   Ben delivers by hand (user, 2026-10-30; it was copied byte for byte from 2026-10-07). No check
   runs on it (QC-080). Its AMF is read only for the grade the stringout gives
@@ -885,7 +886,7 @@ NVENC was the Windows hardware encoder and **does not exist on macOS**. The macO
 - A clip's media may still carry a rate of its own: an EXR sequence states one in its `framesPerSecond` header, a container in its stream. After a conform that value can be stale camera metadata. It is recorded as `MediaInfo.stated_rate` and compared against the project rate for QC-026, but nothing computes with it. Computing with a stale rate would misread the source timecode and block every row.
 - A frame count is a property of the file, so it is always counted at the file's own rate, never at the timeline's. A 30 fps container conformed to 24 still holds the frames it holds.
 - QC-026 therefore fires when the media states a rate and that rate differs from the project rate. Media that states no rate, such as a DPX sequence, cannot disagree. No retiming is ever performed. See OQ-19 on severity.
-- Timecode is non-drop only. An EDL declaring drop frame (`FCM: DROP FRAME`) is QC-027 error.
+- Timecode is non-drop only. The `FCM:` line is not read; an event with drop-frame (`;`) timecode makes the EDL unreadable, QC-002, since a 24 fps project cannot carry it.
 - Source TC = media start timecode from the container or EXR header plus frame offset. If the media has no timecode, source TC is displayed as frames only and QC-028 warning is raised. **Source TC is an input only** (2026-09-25): it matches EDL events to clips and is reported in the QC log. Every deliverable's timecode is its own frame number, from 1001.
 
 ## 6. Frame math
@@ -915,9 +916,10 @@ ffmpeg -i <src> -f rawvideo -pix_fmt gbrpf32le - | numpy frames
 ```
 
 - **The color stage is in numpy, between the decode and the write**, and it is the whole of
-  what section 1 calls the plate branch. It is applied to unbounded float, before the HD
-  downscale, so the resize happens on the pixels that are being delivered rather than on
-  something that still has a transform waiting for it.
+  what section 1 calls the plate branch. It is applied to unbounded float **after** the HD
+  downscale, on every path: a container is scaled by ffmpeg in the decode, a log picture
+  that is bounded, and an EXR's frames by `core/resize.py` in linear, unclamped. Section 1
+  says why that order is safe (OQ-43).
 
 - One ffmpeg decode per resolution (4k pass writes 4k EXRs; HD pass adds the Lanczos scale filter). Two passes are simpler than a filtergraph split and cost one extra decode, acceptable at this scale.
 - **The frame range is a frame seek, never a time seek.** A container seeks with the `trim` filter, `trim=start_frame=<in>:end_frame=<out+1>`, whose end is exclusive; it counts frames after the decoder has put them back in display order, so a long GOP source lands exactly. A sequence seeks with `-start_number <in>`, which never opens the frames before the range. `-ss` takes a float number of seconds and would land on the wrong frame at 23.976.

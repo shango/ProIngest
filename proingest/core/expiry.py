@@ -67,7 +67,8 @@ class Expiry:
 
 
 def _long(day: date) -> str:
-    return f"{day.day} {day:%B %Y}"
+    """`November 5, 2026`: the US order (review, 2026-11-11)."""
+    return f"{day:%B} {day.day}, {day.year}"
 
 
 def read_stamp(path: Path) -> Expiry | None:

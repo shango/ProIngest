@@ -253,6 +253,41 @@ class TestTheShowPattern:
         assert app.show_pattern == "SEC[A-Z]"
 
 
+class TestContradictoryValues:
+    """Review, 2026-11-11 (E12): Settings took a shortest shot above the longest, and a 0x0
+    resolution. Each is refused under its field, as the show pattern is, and Apply keeps
+    the values in use."""
+
+    def problem(self, dialog: SettingsDialog, key: str) -> QLabel:
+        return dialog._problems[key]
+
+    def test_a_shortest_shot_above_the_longest_is_refused(self, qt_app: QApplication) -> None:
+        rules = qc.RuleSettings(min_duration_frames=24, max_duration_frames=480)
+        dialog = SettingsDialog(AppSettings(), rules)
+        low, high = editor(dialog, "rules.min_duration_frames"), editor(dialog, "rules.max_duration_frames")
+        assert isinstance(low, QSpinBox) and isinstance(high, QSpinBox)
+        assert self.problem(dialog, "rules.max_duration_frames").isHidden()
+        low.setValue(600)
+        assert not self.problem(dialog, "rules.max_duration_frames").isHidden()
+        _, applied = dialog.result_settings()
+        assert (applied.min_duration_frames, applied.max_duration_frames) == (24, 480)
+        high.setValue(700)
+        assert self.problem(dialog, "rules.max_duration_frames").isHidden()
+        _, applied = dialog.result_settings()
+        assert (applied.min_duration_frames, applied.max_duration_frames) == (600, 700)
+
+    @pytest.mark.parametrize("typed", ["0x0", "3840x0", "0 x 2160"])
+    def test_a_resolution_with_a_zero_is_refused(self, dialog: SettingsDialog, typed: str) -> None:
+        edit = editor(dialog, "rules.target_resolution")
+        assert isinstance(edit, QLineEdit)
+        edit.setText(typed)
+        assert not self.problem(dialog, "rules.target_resolution").isHidden()
+        _, applied = dialog.result_settings()
+        assert applied.target_resolution == qc.RuleSettings().target_resolution
+        edit.setText("1920x1080")
+        assert self.problem(dialog, "rules.target_resolution").isHidden()
+
+
 class TestApplyingFromTheWindow:
     """What an Apply reaches: the file, the open batch, and the checks."""
 
@@ -277,6 +312,7 @@ class TestApplyingFromTheWindow:
         """A batch keeps its own copy, so changing these later cannot re-judge it."""
 
         def edit(dialog: SettingsDialog) -> None:
+            dialog._editors["rules.max_duration_frames"].setValue(1000)  # type: ignore[attr-defined]
             dialog._editors["rules.min_duration_frames"].setValue(400)  # type: ignore[attr-defined]
 
         window.set_batch(batch(row()))
@@ -287,6 +323,7 @@ class TestApplyingFromTheWindow:
         """The whole point of the Rules section: the list says so immediately."""
 
         def edit(dialog: SettingsDialog) -> None:
+            dialog._editors["rules.max_duration_frames"].setValue(1000)  # type: ignore[attr-defined]
             dialog._editors["rules.min_duration_frames"].setValue(400)  # type: ignore[attr-defined]
 
         window.set_batch(batch(row()))
@@ -299,6 +336,7 @@ class TestApplyingFromTheWindow:
         """A commit re-runs the row's rules; they must be the ones Apply just wrote."""
 
         def edit(dialog: SettingsDialog) -> None:
+            dialog._editors["rules.max_duration_frames"].setValue(1000)  # type: ignore[attr-defined]
             dialog._editors["rules.min_duration_frames"].setValue(400)  # type: ignore[attr-defined]
 
         window.set_batch(batch(row()))

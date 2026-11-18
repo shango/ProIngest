@@ -43,9 +43,9 @@ class TestExpiry:
         assert not self.stamp.warning(date(2026, 11, 5)), "past it, the refusal says so instead"
 
     def test_the_messages_name_the_version_and_the_day(self) -> None:
-        assert f"ProIngest {__version__} expired on 5 November 2026" in self.stamp.expired_message()
+        assert f"ProIngest {__version__} expired on November 5, 2026" in self.stamp.expired_message()
         assert "Install the next version" in self.stamp.expired_message()
-        assert "expires tomorrow, on 5 November 2026" in self.stamp.warning_message(date(2026, 11, 4))
+        assert "expires tomorrow, on November 5, 2026" in self.stamp.warning_message(date(2026, 11, 4))
         assert "expires in 3 days" in self.stamp.warning_message(date(2026, 11, 2))
 
 
@@ -77,4 +77,4 @@ class TestTheStamp:
         assert expiry.current() == Expiry(date(2026, 10, 5))
         assert expiry.refusal(date(2026, 11, 4)) is None
         refused = expiry.refusal(date(2026, 11, 5))
-        assert refused is not None and "expired on 5 November 2026" in refused
+        assert refused is not None and "expired on November 5, 2026" in refused

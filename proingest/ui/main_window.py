@@ -28,7 +28,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 
-from PySide6.QtCore import QByteArray, QMimeData, Qt, QUrl
+from PySide6.QtCore import QByteArray, QDeadlineTimer, QMimeData, Qt, QUrl
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -64,7 +64,7 @@ from proingest.core.models import (
     ShotRow,
     Turnover,
 )
-from proingest.ui import metadata, paths, settings_form, toolbar_help
+from proingest.ui import background, metadata, paths, settings_form, toolbar_help
 from proingest.ui.autosave import AutoSaver
 from proingest.ui.background import Background, Failure
 from proingest.ui.batch_bar import BatchBar
@@ -108,6 +108,12 @@ BOTTOM_TABS = ("Issues", "Log", "Deliverables", "CSV View")
 
 SETTINGS_APPLIED = "Settings applied; the batch has been re-checked"
 
+SAVE_FIRST = "Save the batch first: its reports are named after it"
+
+DISPLAY_MODE_KEY = "display_mode"
+"""Where the In/Out display mode is kept in `Batch.settings_overrides`, per batch (UI_SPEC
+section 2, OQ-108): a free-form dict the batch file already round-trips, so no schema change."""
+
 OPENING = "Opening {name}: checking what is on disk"
 """The strip and the status bar while a batch's deliverables, turnover folders and roots
 are checked, off the UI thread (review, 2026-11-08: about 500 stats on a Drive mount
@@ -133,6 +139,13 @@ def unsaved_question(path: Path | None) -> str:
     if path is None:
         return "This batch has never been saved. Save it before closing?"
     return f"The last save to {path.name} failed and the edits are still unsaved. Save it before closing?"
+
+
+def _stored_display_mode(batch: Batch) -> DisplayMode:
+    """The batch's own display mode, or Frames for one that never picked or holds a value
+    this build does not know."""
+    value = batch.settings_overrides.get(DISPLAY_MODE_KEY)
+    return next((mode for mode in DisplayMode if mode.value == value), DisplayMode.FRAMES)
 
 
 def dropped_paths(mime: QMimeData) -> list[Path]:
@@ -346,7 +359,7 @@ class MainWindow(QMainWindow):
         self.shot_list.cancel_rerun_requested.connect(self.cancel_rerun)
         self.shot_list.stringout_requested.connect(self.build_stringout)
         self.shot_list.relocate_requested.connect(self.relocate_turnover)
-        self.autosave = AutoSaver(self)
+        self.autosave = AutoSaver(self, held=lambda: self.run.busy)
         self.shot_model.row_edited.connect(lambda _row: self.autosave.schedule())
         # A commit re-runs that row's rules (M5.3), so what the dock is showing about
         # that row is what just changed. Rebuilt whole: the results are a list short
@@ -375,7 +388,6 @@ class MainWindow(QMainWindow):
         self._handover_last: str | None = None
         """The turnover last shown, kept in view when a scan's model reset empties the
         selection, rather than jumping to the batch's first."""
-        """Each turnover's handover by (batch, turnover id), read once until a scan of it."""
         self.scanner.scanned.connect(self._take_scanned)
         self.scanner.started_folder.connect(self._say_scanning)
         self.scanner.finished.connect(self._scan_finished)
@@ -420,6 +432,7 @@ class MainWindow(QMainWindow):
         """
         self.shot_model.set_batch(batch)
         self.shot_model.set_run(None)
+        self._show_display_mode(_stored_display_mode(batch))
         self._handovers.clear()
         self._handover_epochs.clear()
         self._handover_last = None
@@ -575,7 +588,10 @@ class MainWindow(QMainWindow):
             return
         self._settings, rules = dialog.result_settings()
         settings_form.apply_to_process(self._settings)
-        core_settings.save(self._settings, self._settings_path)
+        try:
+            core_settings.save(self._settings, self._settings_path)
+        except OSError as exc:  # review, 2026-11-11: it raised out of the slot
+            self.report_problem("Settings not saved", f"{exc}. They apply until ProIngest closes.")
         if not self._batch_open:
             return
         batch = self.batch
@@ -800,8 +816,19 @@ class MainWindow(QMainWindow):
             self.run.build_stringout(turnover)
 
     def start_run(self) -> None:
-        if not self._expired():
+        if not self._expired() and self._named_for_reports():
             self.run.start()
+
+    def _named_for_reports(self) -> bool:
+        """Save a new `untitled` batch before its first Run or Export, since the reports are
+        named after the batch and two untitled ones would overwrite each other's (review,
+        2026-11-11, OQ-109). False when the save is canceled, which stops the Run or Export."""
+        if not self._batch_open or self._busy():
+            return True  # the run controller refuses these itself
+        if self._batch_path is not None or self.batch.name != DEFAULT_BATCH_NAME:
+            return True
+        self.statusBar().showMessage(SAVE_FIRST)
+        return self.save_batch()
 
     def _fixit_bar(self, parent: QWidget) -> QWidget:
         """The strip between the shot list and the Details dock that carries the link."""
@@ -845,7 +872,7 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def export_reports(self) -> None:
-        if not self._expired():
+        if not self._expired() and self._named_for_reports():
             self.run.export_reports()
 
     # --- expiry -----------------------------------------------------------------------
@@ -886,11 +913,11 @@ class MainWindow(QMainWindow):
         self.shot_model.withdraw_rerun([row for row in rows if refused[id(row)] is None])
         reasons = [f"{row.shot_code}: {why}" for row in rows if (why := refused[id(row)]) is not None]
         if reasons:
-            self.report_problem("Re-run not cancelled", "\n".join(reasons))
+            self.report_problem("Re-run not canceled", "\n".join(reasons))
 
     def relocate_turnover(self, turnover: Turnover) -> None:
         """A turnover heading's New Folder Location: re-scan it from where it went (D16)."""
-        if not self._batch_open or self._busy():
+        if not self._batch_open or self._busy() or self._expired():
             return
         folder = self.ask_folder("New Folder Location", turnover.folder.parent)
         if folder is None:
@@ -989,6 +1016,8 @@ class MainWindow(QMainWindow):
         scanning = self.scanner.busy
         running = self.run.busy
         busy = scanning or running or self.disk.busy
+        if not busy:
+            self._keep_display_mode()
         # D15: nothing that changes the batch while a scan or a run has it in hand. A
         # trim or a delivery root changed during a run changes the reports and not the
         # render (F14); New or Open during a scan took its result into another batch (F13).
@@ -1048,8 +1077,24 @@ class MainWindow(QMainWindow):
 
     def set_display_mode(self, mode: DisplayMode) -> None:
         """The one place the display mode changes, whichever surface asked for it."""
+        self._show_display_mode(mode)
+        self._keep_display_mode()
+
+    def _show_display_mode(self, mode: DisplayMode) -> None:
         self.shot_model.set_display_mode(mode)
         self.batch_bar.show_display_mode(mode)
+
+    def _keep_display_mode(self) -> None:
+        """The mode on the batch, saved with it. Not while the batch is locked: another
+        thread may be writing the file, so `update_state` keeps it once that ends."""
+        if not self._batch_open or self._busy():
+            return
+        overrides = self.batch.settings_overrides
+        mode = self.shot_model.display_mode
+        if overrides.get(DISPLAY_MODE_KEY, DisplayMode.FRAMES.value) == mode.value:
+            return
+        overrides[DISPLAY_MODE_KEY] = mode.value
+        self.autosave.schedule()
 
     def _cycle_display_mode(self) -> None:
         """Ctrl+T: Frames to Source TC to Record TC and round again (section 4)."""
@@ -1126,18 +1171,18 @@ class MainWindow(QMainWindow):
         chosen, _filter = QFileDialog.getOpenFileName(
             self, "Open Batch", self._start_folder(None), BATCH_FILTER
         )
-        return self._remember(Path(chosen)) if chosen else None
+        return self._remember(Path(chosen), folder=False) if chosen else None
 
     def ask_save_path(self, suggested_name: str) -> Path | None:
         """Where to save a batch that has never been saved."""
         start = Path(self._start_folder(None)) / f"{suggested_name}{batchfile.SUFFIX}"
         chosen, _filter = QFileDialog.getSaveFileName(self, "Save Batch", str(start), BATCH_FILTER)
-        return self._remember(Path(chosen)) if chosen else None
+        return self._remember(Path(chosen), folder=False) if chosen else None
 
     def ask_folder(self, title: str, start: Path | None) -> Path | None:
         """One folder: a turnover, or either of the two roots."""
         chosen = QFileDialog.getExistingDirectory(self, title, self._start_folder(start))
-        return self._remember(Path(chosen)) if chosen else None
+        return self._remember(Path(chosen), folder=True) if chosen else None
 
     def ask_log_path(self, suggested: str) -> Path | None:
         """Where the diagnostics CSV goes."""
@@ -1195,15 +1240,18 @@ class MainWindow(QMainWindow):
         Empty when there has been neither, which opens wherever the platform would.
         **Nothing here guesses at a Drive mount** (UI_SPEC section 11): a wrong guess
         opens somewhere plausible and empty and reads as the folder being wrong.
+
+        Not checked to exist: a stat here is on the UI thread and blocks on a hung mount
+        (review, 2026-11-11), and the dialog opens somewhere sane when the folder has gone.
         """
-        if preferred is not None and preferred.is_dir():
+        if preferred is not None:
             return str(preferred)
         return self._settings.last_folder
 
-    def _remember(self, chosen: Path) -> Path:
-        """Keep where that chooser ended up, so the next one opens there."""
-        folder = chosen if chosen.is_dir() else chosen.parent
-        self._settings.last_folder = str(folder)
+    def _remember(self, chosen: Path, *, folder: bool) -> Path:
+        """Keep where that chooser ended up, so the next one opens there. `folder` says
+        which kind of chooser it was, rather than a stat asking (review, 2026-11-11)."""
+        self._settings.last_folder = str(chosen if folder else chosen.parent)
         return chosen
 
     def _build_metadata_dock(self) -> None:
@@ -1511,10 +1559,19 @@ class MainWindow(QMainWindow):
         if not self._may_abandon_current():
             event.ignore()
             return
-        self.scanner.shutdown()
-        self.disk.shutdown()
-        self.handover_reader.shutdown()
-        self.run.shutdown()
+        # Every worker is asked to stop first, then all of them share one short wait
+        # (review, 2026-11-11): one after another, a hung mount was 30 s, then 5, then 10,
+        # then 5. A thread still running after it is left to run out (`background.abandon`).
+        self.scanner.cancel()
+        self.run.begin_shutdown()
+        deadline = QDeadlineTimer(background.SHUTDOWN_WAIT_MS)
+        self.scanner.shutdown(deadline)
+        self.disk.shutdown(deadline)
+        self.handover_reader.shutdown(deadline)
+        self.run.shutdown(deadline)
         self.log_view.detach()
-        self.save_window_state()
+        try:
+            self.save_window_state()
+        except OSError as exc:  # review, 2026-11-11: it raised out of the close
+            self.report_problem("Window layout not saved", str(exc))
         super().closeEvent(event)

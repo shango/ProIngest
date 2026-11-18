@@ -335,3 +335,28 @@ class TestADownloadThatFails:
         with pytest.raises(SystemExit, match="--from"):
             fetch_ffmpeg.download("https://example.invalid/ffmpeg.zip", tmp_path / "ffmpeg.zip")
         assert timeouts and isinstance(timeouts[0], int | float) and timeouts[0] > 0
+
+
+class TestThePinsSurviveACheckout:
+    """Review, 2026-11-11: the lock pins `LICENSE.ffmpeg.txt`, a tracked text file, by its
+    sha256, and a Windows checkout with `core.autocrlf` gave it CRLF endings, so `--verify`
+    and `build.py` failed on a clean clone. Every pinned file is checked out as it is."""
+
+    @pytest.mark.parametrize("platform", ["darwin", "win32"])
+    def test_git_never_rewrites_a_pinned_file(self, platform: str) -> None:
+        import shutil
+        import subprocess
+
+        git = shutil.which("git")
+        if git is None or not (fetch_ffmpeg.REPO_ROOT / ".git").exists():
+            pytest.skip("not a git checkout")
+        spec = fetch_ffmpeg.load_spec(platform)
+        paths = [f"{spec['dest_dir']}/{entry['dest_name']}" for entry in spec["downloads"]]
+        answer = subprocess.run(
+            [git, "check-attr", "text", "--", *paths],
+            cwd=fetch_ffmpeg.REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert answer.count(": text: unset") == len(paths), answer

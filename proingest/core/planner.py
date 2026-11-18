@@ -20,6 +20,7 @@ from typing import Literal
 
 from proingest.core import batchfile, clf, color, frames, media, naming, resize
 from proingest.core.models import (
+    TURNOVER_STOPPING_RULES,
     Batch,
     Deliverable,
     FrameRate,
@@ -270,13 +271,20 @@ def holding_errors(row: ShotRow) -> list[QCResult]:
 
 
 def held_turnovers(batch: Batch) -> set[str]:
-    """Turnovers whose folder is not where the batch last found it (QC-069): their media
-    is missing, so every row of them waits for the folder to be found again."""
+    """Turnovers whose every row waits: the folder is not where the batch last found it
+    (QC-069), so their media is missing, or a re-scan found nothing to deliver
+    (`TURNOVER_STOPPING_RULES`) and the rows kept from before wait for a good one."""
     return {
         turnover.turnover_id
         for turnover in batch.turnovers
-        if any(result.rule_id == "QC-069" and result.severity == "error" for result in turnover.qc)
+        if any(_holds_turnover(result) for result in turnover.qc)
     }
+
+
+def _holds_turnover(result: QCResult) -> bool:
+    if result.rule_id == "QC-069":
+        return result.severity == "error"
+    return result.holds and result.rule_id in TURNOVER_STOPPING_RULES
 
 
 def plannable_identity(row: ShotRow, show_pattern: str = naming.DEFAULT_SHOW_PATTERN) -> ShotIdentity | None:
@@ -370,7 +378,7 @@ def plan_batch(
     for row in batch.rows:
         identity = None if row.turnover_id in held else plannable_identity(row, show_pattern)
         if identity is None:
-            _record(row, RowPlan())
+            _hold(row)
             continue
         _drop_obsolete(row)
         planned.append((row, identity, _prior_state(row)))
@@ -518,6 +526,17 @@ def _resume(row: ShotRow, plan: RowPlan) -> None:
     fresh = {job.destination: job.to_deliverable() for job in plan.jobs}
     row.deliverables = [fresh.get(item.path, item) for item in row.deliverables]
     _keep(row, plan)
+
+
+def _hold(row: ShotRow) -> None:
+    """A row that owes nothing this Run. **What landed stays recorded** (review, 2026-11-11):
+    a delivered shot skipped, held by an error, or in a turnover held back for one Run is
+    still delivered, and clearing its record made the Run after it write v02. A plan that
+    never landed anything is dropped, so a skipped row lists nothing it will not write."""
+    if any(item.status in LANDED for item in row.deliverables):
+        _keep(row, RowPlan())
+    else:
+        _record(row, RowPlan())
 
 
 def _record(row: ShotRow, plan: RowPlan) -> None:

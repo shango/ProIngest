@@ -102,3 +102,16 @@ Run it with a real turnover on a Windows 11 machine with Google Drive for deskto
 - [ ] The review of 2026-11-11: with the day's `qc_ingest_log_...xlsx` open in Excel, Export
       again: after a few seconds of retrying it reports a failure (note what it says), and no
       `.xlsx.part` is left in `_reports`. With the batch file in a Drive folder mid sync, edits autosave.
+- [ ] The review of 2026-11-11, chunk D: clone the repository on Windows with Git's default
+      `core.autocrlf=true`, run `python build/fetch_ffmpeg.py --verify`: it passes, and
+      `git ls-files --eol proingest/resources/ffmpeg` shows `w/lf` for `LICENSE.ffmpeg.txt`.
+      With `settings.json` open in an editor that locks it, change a setting and Apply: it is
+      saved after a moment, or fails once with no `settings.json.part` left beside it.
+- [ ] The review of 2026-11-11, chunk E: a chooser whose start folder (the delivery root, the
+      last folder browsed) has been deleted opens somewhere sensible, not an error; and closing
+      during a scan of a G: folder with the network pulled takes about 5 seconds, not 50.
+- [ ] A worker that dies mid run (review 2026-11-11, chunk C): start a Run of several shots,
+      and in Task Manager end one `ProIngest` worker process while references are encoding.
+      Every `ffmpeg.exe` of the other workers ends within a second or two (their kill-on-close
+      job), and the retried jobs land rather than fail QC-100 over a held `.part`. Press Stop
+      mid reference encode: its `ffmpeg.exe` ends at once and the row reads stopped, not failed.

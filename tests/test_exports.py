@@ -230,6 +230,23 @@ class TestQcLogSheets:
         effects = {line[3]: line[5] for line in exports.issue_lines(batch)}
         assert effects == {"QC-062": "stopped the run", "QC-151": ""}
 
+    def test_a_moved_turnover_s_findings_say_it_was_held(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11: under QC-069 every row is held, and its findings read "rendered"."""
+        noted = QCResult("QC-034", "warning", "row", "Plate was 260 frames on the timeline")
+        waiting = row(qc=[noted])
+        for item in waiting.deliverables:
+            item.status = "planned"
+        batch = batch_of(waiting)
+        batch.turnovers[0].qc.append(QCResult("QC-069", "error", "turnover", "not there any more"))
+        assert exports.issue_lines(batch)[1][5] == "held this shot back"
+        log = exports.write_qc_log(batch, tmp_path / "log.xlsx", date(2026, 11, 11))
+        summary: dict[object, object] = {key: value for key, value in sheet_rows(log, "Summary")[1:]}
+        assert (summary["Rows held back"], summary["Rows delivered"]) == (1, 0)
+
+    def test_a_skipped_shot_s_error_says_it_was_skipped(self) -> None:
+        batch = batch_of(row(skipped=True, qc=[QCResult("QC-012", "error", "row", "no such file")]))
+        assert exports.issue_lines(batch)[0][5] == "row skipped"
+
     def test_one_shots_row_per_shot(self, log: Path) -> None:
         rows = sheet_rows(log, "Shots")
         assert rows[0][:4] == ["Turnover", "Clip name", "Shot code", "Elem"]

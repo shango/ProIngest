@@ -25,22 +25,14 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QDeadlineTimer, QObject, QThread, Signal
 
 from proingest.core import scan
 from proingest.core.models import MediaInfo
+from proingest.ui import background
 from proingest.ui.background import abandon
 
 log = logging.getLogger(__name__)
-
-SHUTDOWN_WAIT_MS = 30_000
-"""How long `shutdown` waits for the worker before giving up on it.
-
-Long, because what it is waiting for is one folder's ffprobe calls over a mount that
-may have gone slow, and a window that closed while a probe was in flight would leave a
-thread running into interpreter shutdown. Not infinite, because a hung mount must not
-be a window that cannot be closed.
-"""
 
 
 class _ScanJob(QObject):
@@ -156,22 +148,25 @@ class Scanner(QObject):
         if self._job is not None:
             self._job.cancel()
 
-    def shutdown(self) -> None:
+    def shutdown(self, deadline: QDeadlineTimer | None = None) -> None:
         """Stop and wait. What closing the window calls.
 
         A `QThread` still running when its Python owner is collected is a crash on the
-        way out rather than an error anyone can act on, so the wait is not optional.
+        way out rather than an error anyone can act on, so the wait is not optional. It
+        is the close's shared deadline, or `background.SHUTDOWN_WAIT_MS`: it was 30 s of its
+        own, waited before any other worker's (review, 2026-11-11), and a thread that
+        will not stop is left to run out, as `Background` leaves one.
         """
         self.cancel()
         thread = self._thread
         if thread is None:
             return
         thread.quit()
-        if thread.wait(SHUTDOWN_WAIT_MS):
+        if thread.wait(deadline if deadline is not None else QDeadlineTimer(background.SHUTDOWN_WAIT_MS)):
             return
         # A folder on a hung mount: left to run out, never destroyed running, which Qt
         # answers by aborting the process (review, 2026-11-08).
-        log.warning("the scan thread did not stop within %d ms", SHUTDOWN_WAIT_MS)
+        log.warning("the scan thread did not stop before the close's deadline")
         assert self._job is not None
         abandon(thread, self._job)
         self._thread, self._job = None, None

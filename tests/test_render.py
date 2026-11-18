@@ -15,9 +15,12 @@ from __future__ import annotations
 import multiprocessing
 import shutil
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Generator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -1552,3 +1555,79 @@ class TestASingleExrStill:
         )
         (frame,) = list(render._source_pixels(job))
         assert float(frame.max()) == pytest.approx(4.0, rel=1e-2), "half float, not clamped to 1.0"
+
+
+HEARTBEAT = (
+    "import sys, time\nwhile True:\n    open(sys.argv[1], 'w').write(str(time.time()))\n    time.sleep(.05)\n"
+)
+
+
+def _a_worker_holding_a_child(heartbeat: str, cancel: Any, queue: Any, log_queue: Any) -> None:
+    """A render worker waiting on a child that runs until it is killed. Module level so the
+    spawn context can import it."""
+    render._worker_init(queue, cancel, log_queue, 20, None, ffmpeg.current_reference_crf(), 0.0)
+    ffmpeg.run([sys.executable, "-c", HEARTBEAT, heartbeat], timeout=60)
+
+
+class TestAWorkerTerminatedWithItsPool:
+    """Review, 2026-11-11 (C4): a pool that loses a worker terminates the others, and their
+    ffmpeg went on writing the `.part` the retry had to clear; on Windows the retry could
+    not delete it and failed QC-100."""
+
+    def test_its_child_dies_with_it(self, tmp_path: Path) -> None:
+        context = multiprocessing.get_context("spawn")
+        heartbeat = tmp_path / "beat"
+        # Held here: `start` lets go of its arguments before the child has read them.
+        handed = (str(heartbeat), context.Event(), context.Queue(), context.Queue())
+        worker = context.Process(target=_a_worker_holding_a_child, args=handed)
+        worker.start()
+        deadline = time.monotonic() + 30
+        while not heartbeat.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert heartbeat.exists(), "the child never started"
+        worker.terminate()
+        worker.join(10)
+        time.sleep(0.5)
+        before = heartbeat.read_text()
+        time.sleep(0.5)
+        assert heartbeat.read_text() == before, "the child outlived its worker"
+
+    def test_a_retry_waits_longer_for_a_held_part(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        job = raw_job(tmp_path, count=2)
+        job.temp.mkdir(parents=True)
+        waited: list[tuple[float, ...] | None] = []
+
+        def patiently(action: Callable[[], object], delays: tuple[float, ...] | None = None) -> None:
+            waited.append(delays)
+            action()
+
+        monkeypatch.setattr(render, "_patiently", patiently)
+        render.render_job(job, landed_ok=True)
+        assert waited[0] == atomic.LONG_PATIENCE
+
+
+class TestAStopThatKillsTheChild:
+    """Review, 2026-11-11 (C7): a child killed by Stop fails its job's ffmpeg call, and that
+    is a skipped job to finish next Run, not a QC-100."""
+
+    def test_it_is_skipped(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        stop = multiprocessing.get_context("spawn").Event()
+
+        def killed(*_args: object, **_kwargs: object) -> Deliverable:
+            stop.set()
+            raise render.RenderError("encoding failed: canceled")
+
+        monkeypatch.setattr(render, "_CANCEL", stop)
+        monkeypatch.setattr(render, "render_job", killed)
+        assert render._worker(raw_job(tmp_path, count=2)).status == "skipped"
+
+    def test_a_failure_without_a_stop_still_fails(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def broke(*_args: object, **_kwargs: object) -> Deliverable:
+            raise render.RenderError("encoding failed")
+
+        monkeypatch.setattr(render, "render_job", broke)
+        assert ids(render._worker(raw_job(tmp_path, count=2)).qc) == [render.RENDER_FAILED]

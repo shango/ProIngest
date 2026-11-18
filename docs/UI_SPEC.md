@@ -68,11 +68,11 @@ What M5.11 settled, beyond the wording:
   fundamental to the most specific, because "no batch is open" is a truer answer than "a scan is
   going" and only one is shown.
 - **One enabled button carries a note too, and it is the case the feature was asked for.** A
-  batch no AMF grades runs, is refused by QC-008 and writes nothing,
-  which is correct and reads as a dead button. Run says so before it is pressed. It is the plain
-  question - has any row been matched to an AMF at scan (2026-09-28; it asked whether any EDL had
-  been read while the grade was the EDL's CDL) - rather than a second implementation of QC-008,
-  which needs pre-flight and the disk.
+  batch no AMF grades runs and renders every clip ungraded (QC-009; a clip whose CSV gives no
+  `Input Color Space` is held, QC-046), which is easy to miss. Run says so before it is pressed.
+  It is the plain question - has any row been matched to an AMF at scan (2026-09-28; it asked
+  whether any EDL had been read while the grade was the EDL's CDL) - rather than a second
+  implementation of a rule. It named QC-008, retired 2026-10-07, until the review of 2026-11-11.
 - **A line may not exceed `toolbar_help.MAX_LINE` characters**, and a test holds every line of
   every tooltip in every state under it. Qt word-wraps a tooltip **only** when the text looks
   like rich text, so plain text is drawn on one line however long it is: the first draft had a
@@ -86,7 +86,7 @@ Frozen left: status dot, Shot Code (editable), Elem. **A new shot code on a deli
 Scrolling: Source file, Res, FPS, In (editable), Out (editable), Duration, Max Avail, Audio (icon: none / one / many), Version, Progress, Notes (editable, free text; kept in the batch and the QC log. The studio tracker has no Notes column, 2026-09-23).
 
 - **The In/Out display toggle in the batch bar has three states, not two: `Frames`, `Source TC`, `Record TC`.** It sets what the In and Out cells show as their primary value for the whole list, and it sets how a typed timecode is interpreted (source or record) when either TC state is selected.
-- **`Frames` is the default.** The frame number is what the model actually holds: frame math is integer throughout, In and Out *are* frame numbers, the QC rules quote them, the delivered EXR sequence is numbered by them, and the viewers step by them. Timecode is derived at the boundary and never stored. Opening on the derived value would show the editor a translation of the thing they are about to edit rather than the thing itself. The choice is remembered per batch, so an editor who works in source TC sets it once.
+- **`Frames` is the default.** The frame number is what the model actually holds: frame math is integer throughout, In and Out *are* frame numbers, the QC rules quote them, the delivered EXR sequence is numbered by them, and the viewers step by them. Timecode is derived at the boundary and never stored. Opening on the derived value would show the editor a translation of the thing they are about to edit rather than the thing itself. The choice is remembered per batch, so an editor who works in source TC sets it once (in the batch file, since the review of 2026-11-11, OQ-108).
 - Secondary line: whichever representation is not primary sits under it in smaller text, so nothing is ever hidden, only demoted. In `Frames` the secondary is source TC; in either TC state it is the source frame number. Row height accommodates two lines.
 - The editor reads frames and timecode at different moments, which is why frames is a first-class state of this control rather than only the secondary line: a frame number is what gets typed into the In/Out cells and what a VFX vendor quotes back, and a timecode is what the AD and the edit talk in. Section 5 accepts both as input whatever this is set to.
 - Turnover group headers are rows in the same view (QTreeView with a flat two-level model), collapsible, showing counts and aggregate status.
@@ -256,9 +256,11 @@ that the CSV leaves out. A generator or title is not a line.
 ## 7. Run and progress
 
 - Run opens no dialog if the delivery root is set; otherwise it prompts once.
+- **A new batch that was never saved is saved first** (review, 2026-11-11, OQ-109): Run and Export on an `untitled` batch with no file open the Save dialog, since the reports are named after the batch; Cancel there stops the Run or Export.
 - Each row shows a slim progress bar in the Progress column with job count (e.g. 3/5). The stringout line under each turnover shows its own, in percent, while the stringout builds (section 2), and its Notes cell says the time left ("About 2m 10s left"; "Estimating time left" before the first event is encoded). The estimate is made at each event from the build's average rate so far, and counts down each second between events (user, 2026-10-07).
 - Status bar shows overall percent, jobs running, throughput (frames/s), and ETA.
 - Stop finishes in-flight frames, discards `.part` outputs, and leaves rows in their previous state.
+  **Stop while the run is still planning** puts every row back as it was before the plan, Re-run marks and delivered records included, and rewrites the batch file (review, 2026-11-11, OQ-107).
 - **Stop also reaches the stringouts** (review, 2026-11-08, OQ-97): live while a run builds its turnovers' stringouts and during a heading's Build Stringout. The build in hand stops at its next frame or segment and writes nothing, the ones after it are skipped, and the QC log and the tracker are still written; the status bar says "Stopping the stringout; the QC log and the tracker are still written...". Writing the two spreadsheets is not a step Stop reaches. Closing the window during the stringouts stops them and closes once the reports are written.
 - **A crash during a run is recovered from the disk** (review, 2026-11-08, OQ-96): the batch file is written before the first job starts with what is about to render marked rendering, and reopening it, or the next Run, takes every file that landed under its final name as done. The next Run finishes the rest at the same version.
 - **Opening a batch reads the disk off the UI thread** (review, 2026-11-08): the run strip and the status bar say "Opening <file>: checking what is on disk" while every deliverable, turnover folder and root is checked, and the window is locked as during a scan. A drop of folders is checked the same way.
@@ -364,6 +366,7 @@ Built in M5.7.2. What that settled, beyond the layout:
 - **Settings opens with no batch**, because it is where the thresholds a *new* batch starts from are set. It is the one toolbar action that does not wait for one.
 - **The thresholds live in two places on purpose.** The app settings hold the defaults and a batch takes its own copy the moment it is created, for the reason section 13 gives for the two roots: what a delivery was checked against is a record of that work, so changing the defaults next month must not silently re-judge a batch that shipped last week. Apply writes both when a batch is open.
 - **A value that will not parse changes nothing**, rather than being corrected to something plausible. Same rule as section 5's In and Out: a resolution typed as `3840` is somebody part way through typing.
+- **Values that parse but cannot be meant are refused under their field** (review, 2026-11-11): a resolution with a 0 in it, and a Shortest shot longer than the Longest shot (both are kept as they were). Apply keeps the values in use, as for the show pattern.
 - **The show prefix pattern is checked as it is typed** (review, 2026-11-08). It must compile on its own and inside every name pattern `core/naming.py` builds around it, so `[A-Z`, `SEC(A` or one that names a `(?P<show>...)` group of its own are refused: the reason shows in red under the field, and Apply keeps the pattern in use. One already in the settings file that fails the same check (a hand edit) is read as the default, so a bad pattern can never reach the scan, the planner or the exports.
 - **A section with nothing behind it yet is listed and disabled**, and its page says what it is waiting on. Same rule as the toolbar in section 1. **Every section is live as of M5.12**; the rule stays because it is how the page was built and how the next section will arrive.
 - **Advanced went live in M5.8.3**: the log level, the ffmpeg override, and a read-only line naming the log file. Both editable values are process wide rather than per batch, both take effect the moment they are applied, and both reach a render's worker processes when the next run starts them - a worker is told at its initialiser (`core/render.execute`), so a change made mid-run applies from the run after. The ffmpeg override takes the folder or the binary, and **a path that is not there is an error rather than a fallback**: an override quietly ignored is a render done with the wrong build of ffmpeg.

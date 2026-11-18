@@ -34,10 +34,6 @@ from proingest import __version__
 from proingest.core import atomic, ffmpeg, frames, naming, planner, qc
 from proingest.core.models import Batch, Deliverable, MediaInfo, QCResult, ShotRow
 
-DATE_STAMP = "%Y%m%d"
-"""NAMING_SPEC section 5 writes `<date>` in the report names and does not say what it
-is. It is this, because a report that sorts by name sorts by date."""
-
 _HEADER_FONT = Font(bold=True)
 
 
@@ -53,11 +49,8 @@ def _append(sheet: Worksheet, values: Sequence[object]) -> None:
 
 def report_names(batch: Batch, when: date | None = None) -> tuple[str, str]:
     """The two filenames, `(qc log, tracker)`. NAMING_SPEC section 5."""
-    stamp = (when or date.today()).strftime(DATE_STAMP)
-    return (
-        f"qc_ingest_log_{batch.name}_{stamp}.xlsx",
-        f"shot_tracker_{batch.name}_{stamp}.xlsx",
-    )
+    day = when or date.today()
+    return naming.qc_log_xlsx(batch.name, day), naming.shot_tracker_xlsx(batch.name, day)
 
 
 def report_paths(
@@ -159,6 +152,8 @@ def _write_summary(book: Workbook, batch: Batch, when: date) -> None:
     """One key and one value per line: what was run, and what it said."""
     sheet = _sheet(book, "Summary", ("Item", "Value"))
     counts = severity_counts(batch)
+    held = planner.held_turnovers(batch)
+    states = Counter(_row_state(row, held) for row in batch.rows)
     for label, value in (
         ("Batch", batch.name),
         ("Date", when.isoformat()),
@@ -167,11 +162,11 @@ def _write_summary(book: Workbook, batch: Batch, when: date) -> None:
         ("Delivery root", str(batch.delivery_root) if batch.delivery_root else ""),
         ("Turnovers", len(batch.turnovers)),
         ("Rows", len(batch.rows)),
-        ("Rows delivered", sum(1 for row in batch.rows if _row_state(row) == "delivered")),
-        ("Rows skipped", sum(1 for row in batch.rows if _row_state(row) == "skipped")),
-        ("Rows held back", sum(1 for row in batch.rows if _row_state(row) == "held")),
-        ("Rows failed", sum(1 for row in batch.rows if _row_state(row) == "failed")),
-        ("Rows not rendered", sum(1 for row in batch.rows if _row_state(row) == "not rendered")),
+        ("Rows delivered", states["delivered"]),
+        ("Rows skipped", states["skipped"]),
+        ("Rows held back", states["held"]),
+        ("Rows failed", states["failed"]),
+        ("Rows not rendered", states["not rendered"]),
         ("Deliverables", sum(len(row.deliverables) for row in batch.rows)),
         ("Errors", counts["error"]),
         ("Warnings", counts["warning"]),
@@ -198,7 +193,7 @@ def _every_result(batch: Batch) -> list[list[QCResult]]:
     return results
 
 
-def _row_state(row: ShotRow) -> str:
+def _row_state(row: ShotRow, held_turnovers: set[str]) -> str:
     """`skipped`, `held`, `failed`, `delivered` or `not rendered`, which is what the Summary counts.
 
     Held is a row an error kept back until it is fixed and re-scanned (missing media, or
@@ -206,7 +201,8 @@ def _row_state(row: ShotRow) -> str:
     the tracker's own test (`_landed`). Everything else is not rendered: deliverables still
     planned or rendering when a run was stopped, a batch that has not run, or a row with
     nothing to deliver, such as a style frame (review, 2026-11-08: these all counted as
-    delivered).
+    delivered). A row of a turnover the planner holds whole (`planner.held_turnovers`) that
+    has not landed is held (review, 2026-11-11: it read "not rendered").
     """
     if row.skipped:
         return "skipped"
@@ -214,7 +210,9 @@ def _row_state(row: ShotRow) -> str:
         return "held"
     if any(item.status == "failed" for item in row.deliverables):
         return "failed"
-    return "delivered" if _landed(row) else "not rendered"
+    if _landed(row):
+        return "delivered"
+    return "held" if row.turnover_id in held_turnovers else "not rendered"
 
 
 def _write_shots(book: Workbook, batch: Batch) -> None:
@@ -314,8 +312,11 @@ def issue_lines(batch: Batch) -> list[list[str]]:
     that gets exported afterward to pick up non-blocker issues"). The Effect says what it
     did: an error about the delivery root stopped the run (`qc.RUN_STOPPING_RULES`), a row's
     error held that shot back, and everything else rendered. A batch scope QC-151 stops
-    nothing, since 2026-11-08: it reports on names already delivered."""
+    nothing, since 2026-11-08: it reports on names already delivered. Every finding on a row
+    of a turnover the planner holds whole held it back, and one on a skipped row says so, as
+    `qc.log_results` does (review, 2026-11-11)."""
     names = {t.turnover_id: t.folder.name for t in batch.turnovers}
+    held_turnovers = planner.held_turnovers(batch)
     lines: list[list[str]] = []
 
     def add(turnover: str, row: ShotRow | None, result: QCResult, effect: str) -> None:
@@ -334,8 +335,11 @@ def issue_lines(batch: Batch) -> list[list[str]]:
     for row in batch.rows:
         where = names.get(row.turnover_id, row.turnover_id)
         for result in row.qc:
-            held = result.holds and not result.rule_id.startswith("QC-1")
-            add(where, row, result, "held this shot back" if held else "rendered")
+            held = row.turnover_id in held_turnovers or (
+                result.holds and not result.rule_id.startswith("QC-1")
+            )
+            effect = "row skipped" if row.skipped else "held this shot back" if held else "rendered"
+            add(where, row, result, effect)
         for item in row.deliverables:
             for result in item.qc:
                 add(where, row, result, f"{item.name}: {item.status}")

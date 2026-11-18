@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, TypeVar
 
-from proingest.core import logsetup
+from proingest.core import atomic, logsetup
 from proingest.core.exr import DWA_COMPRESSION_LEVEL
 from proingest.core.ffmpeg import REFERENCE_CRF
 from proingest.core.models import DEFAULT_WORKERS
@@ -34,6 +34,15 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 SCHEMA_VERSION = 1
+
+RANGES: dict[str, tuple[int, int]] = {
+    "workers": (1, 32),
+    "reference_crf": (0, 51),
+    "exr_compression_level": (0, 200),
+}
+"""The inclusive bounds the Settings page's spin boxes allow (`ui/settings_form.py`, UI_SPEC
+section 9). A value outside them is a hand edit, and it reads back as the default as a value
+of the wrong type does (review, 2026-11-11); a test holds the page to the same numbers."""
 
 SETTINGS_FILENAME = "settings.json"
 """The name under the app data folder. The folder itself is `ui/paths.py`'s answer."""
@@ -178,10 +187,22 @@ class AppSettings:
             if key not in data:
                 return default
             try:
-                return convert(data[key])
+                value = convert(data[key])
             except (TypeError, ValueError, AttributeError) as exc:
                 log.warning("settings field %r holds %r (%s); using its default", key, data[key], exc)
                 return default
+            if key in RANGES and isinstance(value, int):
+                low, high = RANGES[key]
+                if not low <= value <= high:
+                    log.warning(
+                        "settings field %r holds %r, outside %d to %d; using its default",
+                        key,
+                        value,
+                        low,
+                        high,
+                    )
+                    return default
+            return value
 
         return cls(
             window_geometry=read("window_geometry", str),
@@ -226,9 +247,14 @@ def save(settings: AppSettings, path: Path) -> None:
 
     Same rule as a deliverable: write a temp file beside the target and rename it, so a
     crash mid-write leaves the previous settings rather than a truncated file that the
-    next launch has to discard.
+    next launch has to discard. The rename waits out a file something holds open on
+    Windows (`atomic.replace`), and a write or a rename that fails leaves no `.part`.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".part")
-    temp.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")
-    temp.replace(path)
+    try:
+        temp.write_text(json.dumps(settings.to_dict(), indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise
+    atomic.replace(temp, path)

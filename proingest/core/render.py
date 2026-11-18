@@ -35,7 +35,10 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+import os
 import shutil
+import signal
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Generator, Sequence
@@ -111,7 +114,8 @@ def render_job(
         raise RenderCancelled(f"{job.name} was cancelled before it started")
     if landed_ok and job.destination.exists():
         return _accept_landed(job, deliverable)
-    _prepare(job)
+    # A retried job's `.part` may still be held by the ffmpeg of the worker that died.
+    _prepare(job, atomic.LONG_PATIENCE if landed_ok else None)
     try:
         _produce(job, deliverable, on_frame, cancelled)
         # Verified where it was written, under the name it will have: a deliverable that
@@ -163,7 +167,7 @@ def _produce(
 # --- The atomic envelope every kind shares. ---
 
 
-def _prepare(job: DeliverableJob) -> None:
+def _prepare(job: DeliverableJob, patience: tuple[float, ...] | None = None) -> None:
     """Make the shot folder, refuse an occupied destination, clear a stale temp.
 
     A destination that already exists means the version the planner resolved is not
@@ -178,7 +182,7 @@ def _prepare(job: DeliverableJob) -> None:
     if job.destination.exists():
         raise RenderError(f"{job.destination} already exists; the planned version is not free")
     try:
-        _discard(job.temp)
+        _discard(job.temp, patience)
     except OSError as exc:
         raise RenderError(f"{job.temp} is left from an earlier run and could not be removed: {exc}") from exc
 
@@ -210,13 +214,13 @@ _patiently = atomic.patiently
 """Rename or remove, waiting out a Windows hold (`core/atomic.py`)."""
 
 
-def _discard(temp: Path) -> None:
+def _discard(temp: Path, patience: tuple[float, ...] | None = None) -> None:
     """Remove a temp, file or folder, whether it is finished or half written. Raises
     `OSError` when it cannot, so a leftover is never mistaken for a clean slate."""
     if temp.is_dir():
-        _patiently(lambda: shutil.rmtree(temp))
+        _patiently(lambda: shutil.rmtree(temp), patience)
     elif temp.exists():
-        _patiently(lambda: temp.unlink(missing_ok=True))
+        _patiently(lambda: temp.unlink(missing_ok=True), patience)
 
 
 def _discard_quietly(temp: Path) -> None:
@@ -696,10 +700,22 @@ def _worker_init(
 ) -> None:
     global _QUEUE, _CANCEL
     _QUEUE, _CANCEL = queue, cancel
+    # Stop reaches the ffmpeg this worker is waiting on, not only the frame loop.
+    ffmpeg.set_cancel(cancel.is_set)
+    if sys.platform != "win32":
+        # A pool that loses one worker terminates the rest, and their ffmpeg children
+        # would go on writing the `.part`s the retry clears (review, 2026-11-11). Windows
+        # runs no handler on terminate; its children die with their job instead.
+        signal.signal(signal.SIGTERM, _on_terminate)
     logsetup.install_worker_handler(log_queue, log_level).addFilter(_ShotFilter())
     ffmpeg.set_override(ffmpeg_override)
     ffmpeg.set_reference_crf(reference_crf)
     exr.set_compression_level(exr_compression_level)
+
+
+def _on_terminate(signum: int, frame: object) -> None:
+    ffmpeg.kill_children()
+    os._exit(128 + signum)
 
 
 def _publish(message: Progress) -> None:
@@ -728,18 +744,14 @@ def _worker(job: DeliverableJob, landed_ok: bool = False) -> Deliverable:
     _publish(Progress(job.name, "started", 0, job.frame_count))
     try:
         deliverable = render_job(job, on_frame=on_frame, cancelled=cancelled, landed_ok=landed_ok)
-    except RenderCancelled:
+    except Exception as exc:
+        if not (isinstance(exc, RenderCancelled) or cancelled()):
+            return _failed(job, exc)
+        # Stop killed the child it was waiting on, or the frame loop saw it: not a failure.
         skipped = job.to_deliverable()
         skipped.status = "skipped"
         _publish(Progress(job.name, "cancelled", 0, job.frame_count))
         return skipped
-    except Exception as exc:
-        # Broad on purpose: one bad job is a result, not a reason to stop the run.
-        failed = job.to_deliverable()
-        failed.status = "failed"
-        failed.qc.append(QCResult(RENDER_FAILED, "error", "deliverable", f"{job.name}: {exc}"))
-        _publish(Progress(job.name, "failed", 0, job.frame_count, str(exc)))
-        return failed
 
     if deliverable.status == "failed":
         reason = next((result.message for result in deliverable.qc if result.severity == "error"), "")
@@ -747,6 +759,15 @@ def _worker(job: DeliverableJob, landed_ok: bool = False) -> Deliverable:
     else:
         _publish(Progress(job.name, "done", deliverable.frame_count, job.frame_count))
     return deliverable
+
+
+def _failed(job: DeliverableJob, exc: Exception) -> Deliverable:
+    """Broad on purpose: one bad job is a result, not a reason to stop the run."""
+    failed = job.to_deliverable()
+    failed.status = "failed"
+    failed.qc.append(QCResult(RENDER_FAILED, "error", "deliverable", f"{job.name}: {exc}"))
+    _publish(Progress(job.name, "failed", 0, job.frame_count, str(exc)))
+    return failed
 
 
 def _run_pool(

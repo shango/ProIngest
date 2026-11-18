@@ -6,6 +6,7 @@ The round-trip tests are what QC-151 relies on.
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -493,3 +494,59 @@ class TestShowPatternProblem:
     @pytest.mark.parametrize("pattern", ["", "[A-Z]{2,6}", "[a-z]{2}", "MELT|BRIK"])
     def test_a_usable_one_is_none(self, pattern: str) -> None:
         assert naming.show_pattern_problem(pattern) is None
+
+
+class TestAShowWithADigit:
+    """Review, 2026-11-11: a custom pattern can allow a digit in the show (`[A-Z]{2}\\d?`).
+    The shot number is always four digits, so the show is everything before them."""
+
+    def test_the_show_is_what_the_parser_says(self) -> None:
+        pattern = r"[A-Z]{2}\d?"
+        assert naming.parse_shot_code("AB10001", pattern) == ("AB1", "0001")
+        identity = ShotIdentity("AB10001", "pl", "01")
+        assert identity.show == "AB1"
+        assert naming.shot_dir(Path("/d"), identity) == Path("/d/AB1/AB10001")
+
+
+class TestTheRetiredRe:
+    """Review, 2026-11-11: `re`, the recon plate before 2026-10-27, had no read pattern, so a
+    shot's old `re01` deliverables did not count toward its next version."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["MELT0001_re01_raw_4k_v02", "MELT0001_re01_ref_HD_v02.mp4", "MELT0001_re01_audio_v02.wav"],
+    )
+    def test_an_old_re_name_counts_as_a_version(self, name: str) -> None:
+        assert naming.next_version([name]) == 3
+
+    def test_recon_is_not_read_as_re(self) -> None:
+        assert naming.parse_output_name("MELT0001_recon01_raw_4k_v02") is None
+
+    def test_nothing_builds_an_re_name(self) -> None:
+        assert "re" not in naming.ELEMENT_TYPES
+        assert naming.parse_shot_type("re01") is None
+
+
+class TestReportNames:
+    """Review, 2026-11-11: the three report names were f-strings in exports and fixit, and a
+    batch name went in as it was: `melt/day1` made a folder and `:` fails on Windows."""
+
+    WHEN = date(2026, 9, 11)
+
+    def test_the_three_names(self) -> None:
+        assert naming.qc_log_xlsx("melt", self.WHEN) == "qc_ingest_log_melt_20260911.xlsx"
+        assert naming.shot_tracker_xlsx("melt", self.WHEN) == "shot_tracker_melt_20260911.xlsx"
+        assert naming.fixit_report_html("melt", self.WHEN) == "fixit_report_melt_20260911.html"
+
+    @pytest.mark.parametrize("bad", ["melt/day1", "melt\\day1", 'a<b>c:d"e|f?g*h'])
+    def test_a_batch_name_cannot_make_a_folder_or_fail_on_windows(self, bad: str) -> None:
+        for name in (
+            naming.qc_log_xlsx(bad, self.WHEN),
+            naming.shot_tracker_xlsx(bad, self.WHEN),
+            naming.fixit_report_html(bad, self.WHEN),
+        ):
+            assert not set(name) & set('<>:"/\\|?*'), name
+            assert Path(name).name == name
+
+    def test_a_plain_name_is_left_as_it_is(self) -> None:
+        assert naming.report_batch_name("melt_day 1") == "melt_day 1"

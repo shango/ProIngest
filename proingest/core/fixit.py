@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from proingest import __version__
-from proingest.core import exports, frames, models, naming, planner, qc, scan
+from proingest.core import atomic, exports, frames, models, naming, planner, qc, scan
 from proingest.core.models import Batch, QCResult, ShotRow, Turnover
 
 Where = Literal["resolve", "folder", "look"]
@@ -168,7 +168,7 @@ ADVICE: dict[str, Advice] = {
     "QC-077": Advice(
         "resolve",
         "Part of a clip's AMF is not applied.",
-        "Only the CLF is used. Check the shot still looks right.",
+        "This part of the AMF is not applied. Check the shot still looks right.",
         "message",
     ),
     "QC-079": Advice(
@@ -294,7 +294,7 @@ class TurnoverReport:
     2026-11-08)."""
 
 
-TURNOVER_STOPPING_RULES = frozenset({"QC-001", "QC-002", "QC-004"})
+TURNOVER_STOPPING_RULES = models.TURNOVER_STOPPING_RULES
 """The turnover errors that leave it nothing to deliver: no EDL or CSV, one that will not
 parse, or one that is empty (`scan.scan_turnover` returns no rows, or rows with no cut).
 Every other turnover error, such as QC-071, holds no clip on its own."""
@@ -302,7 +302,7 @@ Every other turnover error, such as QC-071, holds no clip on its own."""
 
 def report_name(batch: Batch, when: date | None = None) -> str:
     """`fixit_report_<batch>_<YYYYMMDD>.html`, beside the two spreadsheets (NAMING_SPEC section 5)."""
-    return f"fixit_report_{batch.name}_{(when or date.today()):%Y%m%d}.html"
+    return naming.fixit_report_html(batch.name, when or date.today())
 
 
 def report_path(
@@ -321,7 +321,7 @@ def write(batch: Batch, path: Path, when: date | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".part")
     partial.write_text(render(batch, when), encoding="utf-8")
-    partial.replace(path)
+    atomic.replace(partial, path)
     return path
 
 
@@ -331,10 +331,13 @@ def reports(batch: Batch) -> list[TurnoverReport]:
 
 
 def _turnover_report(batch: Batch, turnover: Turnover) -> TurnoverReport:
-    rows = [row for row in batch.rows if row.turnover_id == turnover.turnover_id]
-    # What "every clip" and "no plate" count: an HDRI, a style frame or an Avid reference is neither a
-    # clip of a shot nor its plate.
+    # A clip the editor skipped is his choice, not Ben's to fix (review, 2026-11-11).
+    rows = [row for row in batch.rows if row.turnover_id == turnover.turnover_id and not row.skipped]
+    # What "no plate" looks at: an HDRI, a style frame or an Avid reference is no clip of a shot's.
     delivered = [row for row in rows if not qc.is_hdri(row) and not qc.is_stringout_only(row)]
+    # What "every clip" counts, held and all: whatever delivers a file, an HDRI's mp4 and an Avid
+    # reference included (review, 2026-11-11: an HDRI held, and not counted, read as every clip).
+    counted = [row for row in rows if not qc.is_style_frame(row)]
     items: dict[str, Item] = {}
     whole = turnover.turnover_id in planner.held_turnovers(batch)
     for result in turnover.qc:
@@ -343,25 +346,24 @@ def _turnover_report(batch: Batch, turnover: Turnover) -> TurnoverReport:
         if result.rule_id not in ADVICE or result.severity == "info":
             continue  # not Ben's, or a note for the QC log rather than something to fix
         _add(items, result.rule_id, ADVICE[result.rule_id], result, _turnover_clips(result, delivered), stops)
-    blocked = 0
     rate = batch.project_rate.nominal()
     for row in rows:
-        row_blocks = False
         for result in row.qc:
             if result.rule_id in ADVICE and result.severity != "info":
                 clip = _clip(row, result, turnover, rate)
                 if result.rule_id == "QC-011":
                     clip = clip._replace(detail=same_name_detail(row, batch.rows))
                 _add(items, result.rule_id, ADVICE[result.rule_id], result, [clip], result.holds)
-                row_blocks |= result.holds
-        blocked += row_blocks
+    # What the planner holds, the editor's own errors (QC-031) included: they are left out of
+    # the items, not out of the count (review, 2026-11-11).
+    blocked = sum(1 for row in counted if planner.holding_errors(row))
     if whole:
-        blocked = len(delivered)
+        blocked = len(counted)
     if orphans := _without_a_plate(delivered):
         _add(items, "NO_PLATE", NO_PLATE, None, orphans)
     order = list(SECTIONS)
     ranked = sorted(items.items(), key=lambda kv: (order.index(kv[1].advice.where), not kv[1].blocks, kv[0]))
-    return TurnoverReport(turnover, len(delivered), blocked, [item for _, item in ranked], whole)
+    return TurnoverReport(turnover, len(counted), blocked, [item for _, item in ranked], whole)
 
 
 def _add(
@@ -584,7 +586,7 @@ def render(batch: Batch, when: date | None = None) -> str:
         f"{'this turnover' if len(found) == 1 else 'these turnovers'}. Anything that stops a clip "
         "from being delivered comes first in each list.</p>"
         f"{_summary(found)}</header>{body}"
-        f"<footer>Made by ProIngest {__version__} on {day.day} {day:%B %Y}. When these are fixed, "
+        f"<footer>Made by ProIngest {__version__} on {day:%B} {day.day}, {day.year}. When these are fixed, "
         "export the EDL, metadata CSV and AMFs again into the same folder, and the editor can "
         "re-scan the turnover.</footer></main></body></html>"
     )
@@ -631,7 +633,7 @@ def _turnover_html(report: TurnoverReport) -> str:
         f'<span class="{"blocks" if _holds(report) else "ok"}">{_status(report)}</span></p>'
     )
     if not report.items:
-        clean = FOLDER_MOVED if report.whole else NOTHING_TO_FIX
+        clean = FOLDER_MOVED if report.whole else EDITOR_HOLDS if report.blocked else NOTHING_TO_FIX
         return head + f'<p class="clean">{clean}</p></section>'
     groups = ""
     for where, heading in SECTIONS.items():
@@ -642,6 +644,9 @@ def _turnover_html(report: TurnoverReport) -> str:
 
 
 NOTHING_TO_FIX = "Nothing to fix. Every clip in this turnover is ready to deliver."
+
+EDITOR_HOLDS = "Nothing to fix. The clips held back are waiting on the editor."
+"""Rows held only by the editor's own errors, such as an In/Out outside the clip (QC-031)."""
 
 FOLDER_MOVED = (
     "Nothing to fix in Resolve. The turnover folder is not where the editor's batch last found it, "

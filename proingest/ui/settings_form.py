@@ -386,6 +386,24 @@ def text_problem(key: str, text: str) -> str | None:
     return None
 
 
+def form_problems(values: dict[str, Any]) -> dict[str, str]:
+    """Values that parse but cannot be meant, by the field the page shows each under, and
+    the fields each refuses (review, 2026-11-11). Apply leaves those out, so the settings
+    in use stay, as for a show pattern that will not compile."""
+    problems: dict[str, str] = {}
+    resolution = values.get("rules.target_resolution")
+    if resolution is not None and min(resolution) < 1:
+        problems["rules.target_resolution"] = "Width and height must both be above 0"
+    low, high = values.get("rules.min_duration_frames"), values.get("rules.max_duration_frames")
+    if low is not None and high is not None and low > high:
+        problems["rules.max_duration_frames"] = "Longest shot is shorter than Shortest shot"
+    return problems
+
+
+REFUSED_WITH = {"rules.max_duration_frames": ("rules.min_duration_frames", "rules.max_duration_frames")}
+"""A problem shown under one field that refuses more than that field: the pair contradicts."""
+
+
 def apply_to_process(app: AppSettings) -> None:
     """Put the four settings that change behaviour into force for this process.
 

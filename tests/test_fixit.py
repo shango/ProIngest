@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from proingest.core import fixit, models, qc, scan
+from proingest.core import atomic, fixit, models, qc, scan
 from proingest.core.models import Batch, QCResult, ShotRow, Turnover
 from tests.fixtures import media as fixtures
 
@@ -268,6 +268,10 @@ class TestTheAdvice:
         documented = set(re.findall(r"^\| (QC-\d{3}) \|", Path("docs/QC_RULES.md").read_text(), re.MULTILINE))
         assert set(fixit.ADVICE) <= documented
 
+    def test_an_ignored_part_of_an_amf_does_not_say_the_clf_is_used(self) -> None:
+        """QC-077 is also said of an AMF that names no CLF (`scan._cdl_finding`)."""
+        assert "CLF" not in fixit.ADVICE["QC-077"].explain
+
     def test_no_rule_ids_reach_the_page(self, tmp_path: Path) -> None:
         folder = turnover(tmp_path)
         for path in folder.glob("*.amf"):
@@ -290,6 +294,22 @@ class TestThePage:
         fixit.write(batch, path, DAY)
         assert path.read_text(encoding="utf-8").startswith("<!doctype html>")
         assert list(path.parent.iterdir()) == [path]
+
+    def test_it_is_renamed_into_place_patiently(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review, 2026-11-11: a bare rename refused while Drive syncs left the `.part`."""
+        renamed: list[tuple[Path, Path]] = []
+        real = atomic.replace
+
+        def recorded(temp: Path, path: Path) -> None:
+            renamed.append((temp, path))
+            real(temp, path)
+
+        monkeypatch.setattr(atomic, "replace", recorded)
+        path = tmp_path / "report.html"
+        fixit.write(scanned(turnover(tmp_path)), path, DAY)
+        assert renamed == [(path.with_name("report.html.part"), path)]
 
     def test_the_page_loads_nothing_from_elsewhere(self, tmp_path: Path) -> None:
         """Opened from disk and sent on as a file, so it must work offline."""
@@ -338,6 +358,41 @@ class TestWhatHolds:
         batch.rows[0].qc.append(QCResult("QC-067", "error", "row", "two events"))
         item = titled(only(batch), fixit.ADVICE["QC-067"].title)
         assert item.blocks and "Stops these clips from being delivered." in fixit._item_html(item)
+
+
+class TestTheCount:
+    """Review, 2026-11-11: what the status line counts is what the page and the planner hold."""
+
+    def test_an_hdri_held_back_is_counted_with_the_clips(self, tmp_path: Path) -> None:
+        """One clean plate and an HDRI held by its QC-066 read as "Every clip held back"."""
+        batch = scanned(turnover(tmp_path, shots=1))
+        hdri = ShotRow(turnover_id="t1", clip_name="MELT0001_pl01_HDRI_01_v01.exr")
+        hdri.qc = [
+            QCResult("QC-080", "info", "row", "HDRI"),
+            QCResult("QC-066", "error", "row", "not in the cut"),
+        ]
+        batch.rows.append(hdri)
+        report = only(batch)
+        assert (report.blocked, report.clips) == (1, 2)
+        assert fixit._status(report) == "1 of 2 clips held back"
+
+    def test_a_clip_held_by_the_editor_s_own_error_is_counted(self, tmp_path: Path) -> None:
+        """QC-031 holds the row (`planner.holding_errors`) and has no words for Ben."""
+        batch = scanned(turnover(tmp_path))
+        batch.rows[0].qc.append(QCResult("QC-031", "error", "row", "In/Out outside"))
+        report = only(batch)
+        assert report.items == [] and report.blocked == 1
+        assert fixit._status(report) == "1 of 2 clips held back"
+        page = fixit.render(batch, DAY)
+        assert fixit.NOTHING_TO_FIX not in page and fixit.EDITOR_HOLDS in page
+
+    def test_a_skipped_clip_is_not_listed_or_counted(self, tmp_path: Path) -> None:
+        batch = scanned(turnover(tmp_path))
+        batch.rows[0].skipped = True
+        batch.rows[0].qc.append(QCResult("QC-012", "error", "row", "missing"))
+        report = only(batch)
+        assert report.items == [] and (report.blocked, report.clips) == (0, 1)
+        assert fixit._status(report) == "Nothing held back"
 
 
 class TestTurnover161:

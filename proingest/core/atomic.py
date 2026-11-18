@@ -16,10 +16,14 @@ from pathlib import Path
 PATIENCE = (0.25, 0.5, 1.0, 2.0)
 """Seconds to wait between attempts at a rename or a removal that was refused."""
 
+LONG_PATIENCE = (*PATIENCE, 4.0, 8.0, 15.0)
+"""About half a minute, for a `.part` a dead render worker's ffmpeg may still hold open
+until Windows kills it with its job (`ffmpeg._join_job`; review, 2026-11-11)."""
 
-def patiently(action: Callable[[], object]) -> None:
+
+def patiently(action: Callable[[], object], delays: tuple[float, ...] | None = None) -> None:
     """Run a rename or a removal, trying again a few times when it is refused."""
-    for delay in PATIENCE:
+    for delay in PATIENCE if delays is None else delays:
         try:
             action()
             return

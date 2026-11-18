@@ -142,3 +142,27 @@ def test_adopting_a_path_is_what_save_does(saver: AutoSaver, tmp_path: Path) -> 
     saver.schedule()
     saver.flush()
     assert path.exists()
+
+
+class TestHeldWhileTheBatchIsWrittenElsewhere:
+    """Review, 2026-11-11 (E2): the debounce could fire on the UI thread while planning
+    wrote the batch file on another thread, both through the same `.part`."""
+
+    def test_the_timer_waits_again_while_held(self, qt_app: QApplication, tmp_path: Path) -> None:
+        held = [True]
+        saver = AutoSaver(held=lambda: held[0])
+        path = tmp_path / "melt.pibatch"
+        saver.watch(batch(row()), path)
+        saver.schedule()
+        saver._timer.timeout.emit()
+        assert not path.exists() and saver.pending and saver._timer.isActive()
+        held[0] = False
+        saver._timer.timeout.emit()
+        assert path.exists() and not saver.pending
+
+    def test_an_explicit_flush_still_writes(self, qt_app: QApplication, tmp_path: Path) -> None:
+        saver = AutoSaver(held=lambda: True)
+        path = tmp_path / "melt.pibatch"
+        saver.watch(batch(row()), path)
+        saver.schedule()
+        assert saver.flush() and path.exists()

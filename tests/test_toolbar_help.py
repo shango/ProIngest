@@ -161,6 +161,11 @@ class TestTheNoteOnAnEnabledRun:
         state = ToolbarState(batch_open=True, has_rows=True, has_session=False)
         assert note(help_.RUN, state, enabled=True) == help_.NO_SESSION
 
+    def test_it_names_no_retired_rule(self) -> None:
+        """Review, 2026-11-11 (E8): it said Run would list QC-008, retired 2026-10-07."""
+        assert "QC-008" not in help_.NO_SESSION
+        assert "QC-009" in help_.NO_SESSION
+
     def test_it_goes_away_once_a_session_is_ingested(self) -> None:
         state = ToolbarState(batch_open=True, has_rows=True, has_session=True)
         assert note(help_.RUN, state, enabled=True) == ""

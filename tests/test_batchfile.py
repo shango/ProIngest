@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from proingest.core import atomic, batchfile, scan
+from proingest.core import atomic, batchfile, naming, scan
 from proingest.core.batchfile import BatchFileError
 from proingest.core.models import Batch, Deliverable, InOut, ShotRow, Turnover
+from proingest.core.naming import ShotIdentity
 from tests.fixtures import media as fixtures
 
 
@@ -231,6 +232,18 @@ class TestTurnoverPersistence:
         saved = batchfile.save(batch, tmp_path / "b")
         restored = batchfile.load(saved).turnovers[0]
         assert restored.shooter == "Daniel Luckett", "the unnormalized name is kept (OQ-15)"
+
+
+class TestTheRetiredRe:
+    def test_a_batch_saved_with_an_re_row_reads_it_as_recon(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11: `re` was retired for `recon` on 2026-10-27; a batch saved before
+        then planned it as a plate again, under a new `re` name nothing else builds."""
+        row = ShotRow(
+            turnover_id="t1", clip_name="MELT0001_re01", identity=ShotIdentity("MELT0001", "re", "01")
+        )
+        saved = batchfile.save(Batch(name="old", rows=[row]), tmp_path / "old")
+        identity = batchfile.load(saved).rows[0].identity
+        assert identity == ShotIdentity("MELT0001", naming.RECON_KIND, "01")
 
 
 class TestASaveRefusedByWindows:

@@ -17,7 +17,7 @@ import contextlib
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QDeadlineTimer, QObject, QThread, Signal
 
 log = logging.getLogger(__name__)
 
@@ -115,18 +115,22 @@ class Background(QObject):
         self._thread, self._call, self._then = thread, call, then
         thread.start()
 
-    def shutdown(self) -> None:
+    def shutdown(self, deadline: QDeadlineTimer | None = None) -> None:
         """Wait for a call in flight, briefly, then leave it to run out. What closing the
-        window calls. Never returns with a running thread this object still owns."""
+        window calls. Never returns with a running thread this object still owns.
+
+        `deadline` is the close's, shared by every worker the window has, so a close waits
+        once rather than once per worker (review, 2026-11-11); `SHUTDOWN_WAIT_MS` without one.
+        """
         thread = self._thread
         if thread is None:
             return
         # Nobody is left to hand the answer to: the window is closing.
         self._then = None
         thread.quit()
-        if thread.wait(SHUTDOWN_WAIT_MS):
+        if thread.wait(deadline if deadline is not None else QDeadlineTimer(SHUTDOWN_WAIT_MS)):
             return
-        log.warning("background work did not finish within %d ms", SHUTDOWN_WAIT_MS)
+        log.warning("background work did not finish before the close's deadline")
         assert self._call is not None
         abandon(thread, self._call)
         self._thread, self._call, self._result = None, None, None

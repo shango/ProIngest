@@ -62,6 +62,12 @@ CHECKED_TEXT = ("app.show_pattern",)
 PROBLEM_COLOR = "#cf5a52"
 """The error dot's red, as the shot list's unrecognized In or Out uses."""
 
+CHECKED_FORM = ("rules.target_resolution", "rules.max_duration_frames")
+"""Fields with a line under them for `settings_form.form_problems`."""
+
+RECHECKED_BY = ("rules.target_resolution", "rules.min_duration_frames", "rules.max_duration_frames")
+"""The editors whose change can change a `form_problems` answer."""
+
 
 class SettingsDialog(QDialog):
     """The page, opened modally over the window.
@@ -82,6 +88,8 @@ class SettingsDialog(QDialog):
         self._rules = rules
         self._values = settings_form.to_values(app, rules)
         self._editors: dict[str, QWidget] = {}
+        self._problems: dict[str, QLabel] = {}
+        """The line under each `CHECKED_FORM` field."""
         self._sections = settings_form.sections()
 
         self.list = QListWidget(self)
@@ -112,6 +120,14 @@ class SettingsDialog(QDialog):
         layout.addLayout(columns, 1)
         layout.addWidget(self.buttons)
 
+        for key in RECHECKED_BY:
+            changed = self._editors[key]
+            if isinstance(changed, QSpinBox):
+                changed.valueChanged.connect(self._recheck)
+            elif isinstance(changed, QLineEdit):
+                changed.textChanged.connect(self._recheck)
+        self._recheck()
+
     # --- building -----------------------------------------------------------------
 
     def _page(self, section: settings_form.Section) -> QWidget:
@@ -125,7 +141,10 @@ class SettingsDialog(QDialog):
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for field in section.fields:
-            form.addRow(field.label, self._editor(field))
+            widget = self._editor(field)
+            form.addRow(
+                field.label, self._with_problem(field.key, widget) if field.key in CHECKED_FORM else widget
+            )
             if field.help:
                 form.addRow("", self._note(field.help))
         layout.addLayout(form)
@@ -203,6 +222,30 @@ class SettingsDialog(QDialog):
         show(current)
         return box
 
+    def _with_problem(self, key: str, widget: QWidget) -> QWidget:
+        """An editor with a line under it for what `_recheck` finds. The editor itself
+        stays registered, so it reads back as any other."""
+        box = QWidget(self)
+        widget.setParent(box)
+        problem = QLabel(box)
+        problem.setObjectName("settings_problem")
+        problem.setWordWrap(True)
+        problem.setStyleSheet(f"color: {PROBLEM_COLOR};")
+        problem.setVisible(False)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(widget)
+        layout.addWidget(problem)
+        self._problems[key] = problem
+        return box
+
+    def _recheck(self) -> None:
+        found = settings_form.form_problems(self._read_all())
+        for key, problem in self._problems.items():
+            said = found.get(key, "")
+            problem.setText(f"{said}. Apply keeps the values in use." if said else "")
+            problem.setVisible(bool(said))
+
     def _folder_editor(self, current: str) -> QWidget:
         """A path and a chooser beside it. The path stays typable: a person who knows
         where it is should not have to walk a dialog to it."""
@@ -244,6 +287,13 @@ class SettingsDialog(QDialog):
         already set: a half typed resolution changes nothing instead of becoming a
         number nobody asked for.
         """
+        read = self._read_all()
+        for key in settings_form.form_problems(read):
+            for refused in settings_form.REFUSED_WITH.get(key, (key,)):
+                read.pop(refused, None)
+        return read
+
+    def _read_all(self) -> dict[str, Any]:
         read: dict[str, Any] = {}
         for section in self._sections:
             if not section.enabled:

@@ -1288,3 +1288,72 @@ class TestFreeNames:
     def test_a_witness_cam_keeps_its_plate(self) -> None:
         rows = [self.row("wit", "01", "pl02"), self.row("wit", "01", "pl02"), self.row("wit", "03", "pl01")]
         assert qc.free_names(rows[0], rows) == ["pl02_wit02"]
+
+
+def mixed_edl(folder: Path, cuts: list[tuple[str, int, int]]) -> None:
+    """An EDL of (clip name, source in, source out) cuts end to end; an empty name writes none."""
+    tc = fixtures.timecode
+    lines, record = ["TITLE: T", "FCM: NON-DROP FRAME", ""], 86400
+    for number, (name, start, end) in enumerate(cuts, 1):
+        lines.append(f"{number:03d}  AX V C {tc(start)} {tc(end)} {tc(record)} {tc(record + end - start)}")
+        if name:
+            lines.append(f"* FROM CLIP NAME: {name}")
+        record += end - start
+    (folder / "FINAL_v01.edl").write_text("\n".join(lines) + "\n")
+
+
+class TestTheIngestReviewOf20261111:
+    """Chunk A of the review of 2026-11-11."""
+
+    SETTINGS = scan.ScanSettings(rules=fixtures.SMALL_RULES)
+
+    def test_one_unnamed_event_does_not_turn_a_named_edl_over_to_timecode(self, tmp_path: Path) -> None:
+        """A clip cut at two ranges was QC-067 on both rows, and a clip on the timeline the CSV
+        leaves out said nothing of its own, because one event named nothing."""
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=2, frames=8)
+        fixtures.make_meta_csv(
+            folder / "metadata.csv",
+            [
+                ("MELT0001_pl01", "MELT0001", "pl01"),
+                ("MELT0001_pl01", "MELT0001", "pl02"),
+                ("MELT0002_pl01", "MELT0002", "pl01"),
+            ],
+        )
+        mixed_edl(
+            folder,
+            [
+                ("MELT0001_pl01", 86400, 86404),
+                ("MELT0001_pl01", 86404, 86408),
+                ("MELT0002_pl01", 86400, 86408),
+                ("", 0, 24),
+                ("Sky.exr", 0, 24),
+            ],
+        )
+        turnover, rows = scan.scan_turnover(folder, "t1", self.SETTINGS)
+        assert [(row.clip_name, row.current) for row in rows] == [
+            ("MELT0001_pl01", InOut(1001, 1004)),
+            ("MELT0001_pl01", InOut(1005, 1008)),
+            ("MELT0002_pl01", InOut(1001, 1008)),
+        ]
+        assert not [r for row in rows for r in row.qc if r.rule_id in {"QC-066", "QC-067"}]
+        said = [r for r in turnover.qc if r.rule_id == "QC-068"]
+        assert any(r.severity == "warning" and "Sky.exr is on the timeline" in r.message for r in said)
+        assert any(r.severity == "info" and "004" in r.message for r in said)
+
+    def test_the_audio_the_folder_listed_is_not_looked_up_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The directory index already listed the wav: a stat per plate on a Drive mount is slow."""
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=1, frames=4)
+        asked: list[Path] = []
+        is_file = Path.is_file
+
+        def counting(path: Path) -> bool:
+            if path.suffix == ".wav":
+                asked.append(path)
+            return is_file(path)
+
+        monkeypatch.setattr(Path, "is_file", counting)
+        _, (row,) = scan.scan_turnover(folder, "t1", self.SETTINGS)
+        assert row.audio is not None
+        assert asked == []

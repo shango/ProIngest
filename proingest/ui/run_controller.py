@@ -19,18 +19,20 @@ than among the window's attributes.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import threading
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QDeadlineTimer, QObject, QTimer, Signal
 
 from proingest.core import batchfile, clf, exports, planner, qc, render, stringout
-from proingest.core.models import Batch, Deliverable, QCResult, Turnover
+from proingest.core.models import Batch, Deliverable, InOut, QCResult, ShotRow, Turnover
 from proingest.core.planner import DeliverableJob
 from proingest.ui import settings_form
 from proingest.ui.background import Background, Failure
@@ -118,6 +120,28 @@ def turnovers_written(batch: Batch, written: list[Deliverable]) -> list[Turnover
     return [turnover for turnover in batch.turnovers if turnover.turnover_id in ids]
 
 
+@dataclass
+class _RowBefore:
+    """The fields `planner.plan_batch` writes on one row, copied before it does."""
+
+    row: ShotRow
+    deliverables: list[Deliverable]
+    rerun: bool
+    delivered_range: InOut | None
+    results: list[QCResult]
+
+    @classmethod
+    def of(cls, row: ShotRow) -> _RowBefore:
+        # Deep, because planning also changes a kept deliverable's status in place.
+        return cls(row, copy.deepcopy(row.deliverables), row.rerun, row.delivered_range, list(row.qc))
+
+    def restore(self) -> None:
+        self.row.deliverables = self.deliverables
+        self.row.rerun = self.rerun
+        self.row.delivered_range = self.delivered_range
+        self.row.qc = self.results
+
+
 class RunController(QObject):
     """The window's Run and Stop, and everything between them.
 
@@ -149,6 +173,8 @@ class RunController(QObject):
         self._stop_build = threading.Event()
         self._shut_down = False
         """The window has closed: nothing that arrives after may start more work."""
+        self._before_plan: list[_RowBefore] = []
+        """What planning changes on each row, as it was, for a Stop pressed while planning."""
 
         self.progress: RunProgress | None = None
         """Everything this run has said so far, or None when nothing is running.
@@ -228,6 +254,7 @@ class RunController(QObject):
             window.choose_delivery_root()
             if batch.delivery_root is None:
                 return
+        window.autosave.flush()  # before a thread may write the same file (review, 2026-11-11)
 
         self._stopped = False
         self._preparing = True
@@ -263,6 +290,7 @@ class RunController(QObject):
         assert root is not None
         pattern = settings_form.show_pattern_of(window.settings)
         path = window.batch_path
+        self._before_plan = [_RowBefore.of(row) for row in batch.rows]
 
         def plan() -> list[DeliverableJob]:
             jobs = planner.plan_batch(batch, root, pattern)
@@ -298,6 +326,7 @@ class RunController(QObject):
             return
         window = self._window
         self._preparing = False
+        before, self._before_plan = self._before_plan, []
         window.shot_model.refresh_rows()
         if isinstance(result, Failure):
             if isinstance(result.error, (ValueError, clf.ClfError)):
@@ -307,6 +336,7 @@ class RunController(QObject):
             return
         jobs = cast("list[DeliverableJob]", result)
         if self._stopped:
+            self._unplan(before)
             self._refuse()
             return
         if not jobs:
@@ -323,6 +353,22 @@ class RunController(QObject):
         log.info("Run started: %d jobs on %d workers", len(jobs), window.settings.workers)
         self.runner.start(jobs, window.settings.workers)
         window.update_state()
+
+    def _unplan(self, before: list[_RowBefore]) -> None:
+        """Stop pressed while planning: every row as it was before the plan, on disk too.
+
+        Review, 2026-11-11 (E1): the plan had already cleared Re-run and replaced a delivered
+        shot's v01 records with planned v02s, and `_record_in_flight` had saved that, so the
+        shot read as undelivered with no Cancel Re-run. UI_SPEC section 7: a stopped run's
+        rows return to their previous state.
+        """
+        for kept in before:
+            kept.restore()
+        window = self._window
+        window.shot_model.refresh_rows()
+        window.show_results()
+        window.autosave.schedule()
+        window.autosave.flush()
 
     def _refuse(self, title: str = "", text: str = "") -> None:
         """A run that will not start: the strip goes away and the batch unlocks."""
@@ -354,6 +400,7 @@ class RunController(QObject):
             window.choose_delivery_root()
             if batch.delivery_root is None:
                 return
+        window.autosave.flush()  # before a thread may write the same file (review, 2026-11-11)
 
         # The names were planned under the Settings pattern, so they are read back under it:
         # the default would call every name a custom show writes a QC-151.
@@ -524,6 +571,7 @@ class RunController(QObject):
             window.choose_delivery_root()
             if batch.delivery_root is None:
                 return
+        window.autosave.flush()  # before a thread may write the same file (review, 2026-11-11)
         root, pattern = batch.delivery_root, settings_form.show_pattern_of(window.settings)
         self._stopped = False
         self._begin_building(True)
@@ -632,14 +680,20 @@ class RunController(QObject):
             self.wait_expired = False
             self._closing_after_run = False
 
-    def shutdown(self) -> None:
+    def begin_shutdown(self) -> None:
+        """Ask the pool and any step in hand to stop, without waiting. The close's first half."""
+        self._shut_down = True
+        self._stop_build.set()
+        self.runner.cancel()
+
+    def shutdown(self, deadline: QDeadlineTimer | None = None) -> None:
         """Stop and wait for the pool and any step in hand. What closing the window calls.
 
         Whatever answer comes back after this is dropped (`_shut_down`), and a thread
         that would not stop is left to run out rather than destroyed while it runs
-        (`background.abandon`).
+        (`background.abandon`). `deadline` is the close's, shared with the window's other
+        workers (review, 2026-11-11).
         """
-        self._shut_down = True
-        self._stop_build.set()
-        self.runner.shutdown()
-        self.background.shutdown()
+        self.begin_shutdown()
+        self.runner.shutdown(deadline)
+        self.background.shutdown(deadline)

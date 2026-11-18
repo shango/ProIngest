@@ -90,17 +90,30 @@ def parse_turnover_folder(folder: Path) -> TurnoverFields | None:
     )
 
 
+@dataclass(frozen=True)
+class Fold:
+    """A row `_collapse` folded into another, and the QC-072 said on the one kept. For the CSV
+    View, which found the row kept by searching QC-072's text for the file name and could
+    show the wrong reason for a clip both cut twice and absorbing another (review, 2026-11-11)."""
+
+    folded: ShotRow
+    kept: ShotRow
+    said: QCResult
+
+
 def scan_turnover(
     folder: Path,
     turnover_id: str,
     settings: ScanSettings | None = None,
     probe_cache: dict[str, MediaInfo] | None = None,
+    folds: list[Fold] | None = None,
 ) -> tuple[Turnover, list[ShotRow]]:
     """Scan one turnover folder into a Turnover and its rows.
 
     Never raises for a bad turnover: a folder missing either handover file, or carrying
     one that will not parse, comes back as a Turnover with QC-001 or QC-002 and no rows,
-    so one bad folder cannot take down a batch.
+    so one bad folder cannot take down a batch. `folds`, when given, is filled with what
+    `_collapse` folded.
     """
     settings = settings or ScanSettings()
     cache = probe_cache if probe_cache is not None else {}
@@ -127,7 +140,7 @@ def scan_turnover(
         return turnover, []
 
     try:
-        session = clf.load_session(edl_path, settings.project_rate, settings.show_pattern)
+        session = clf.load_session(edl_path, settings.project_rate)
     except clf.ColorSessionError as exc:
         turnover.qc.append(QCResult("QC-002", "error", "turnover", f"{edl_path.name}: {exc}"))
         return turnover, []
@@ -147,11 +160,6 @@ def scan_turnover(
             )
         )
         return turnover, []
-    if not session.events:
-        turnover.qc.append(
-            QCResult("QC-004", "error", "turnover", f"{edl_path.name} carries no video events")
-        )
-
     session = replace(session, events=_named_events(folder, session.events, turnover))
     index = media_module.index_directory(folder)
     turnover.qc.extend(_unlisted(index))
@@ -168,7 +176,7 @@ def scan_turnover(
         # mismatch between the EDL and the file, and stays a red row (review, 2026-11-11).
         rows, off_timeline = _off_timeline(rows)
         turnover.qc.extend(off_timeline)
-    rows = _collapse(rows)
+    rows = _collapse(rows, folds)
     for row in rows:
         # Only the plate has an associated audio clip (user, 2026-09-23).
         if qc.is_plate(row):
@@ -479,9 +487,7 @@ def _only(
     return media_module.DirectoryIndex(root=index.root, sequences=sequences, singles=singles)
 
 
-def read_session(
-    turnover: Turnover, rate: FrameRate, show_pattern: str = naming.DEFAULT_SHOW_PATTERN
-) -> clf.ColorSession:
+def read_session(turnover: Turnover, rate: FrameRate) -> clf.ColorSession:
     """The turnover's final EDL with its events named as the scan named them.
 
     For the stringout, which needs every event rather than every row. What the ALE said
@@ -489,7 +495,7 @@ def read_session(
     """
     if turnover.edl_path is None:
         raise clf.ColorSessionError(f"{turnover.folder.name} has no EDL")
-    session = clf.load_session(turnover.edl_path, rate, show_pattern)
+    session = clf.load_session(turnover.edl_path, rate)
     scratch = Turnover(turnover_id=turnover.turnover_id, folder=turnover.folder)
     return replace(session, events=_named_events(turnover.folder, session.events, scratch))
 
@@ -552,9 +558,22 @@ def _conform_all(
     event or picks one of two: a neighbour's cut and a neighbour's grade both look
     entirely plausible. Such a row still gets the whole media as its range, so the
     editor can see what arrived. An event no row claims is QC-068, for the record.
+
+    Decided per event: a clip some event names pairs with its named events by use, and only
+    the rest are matched by timecode against the events that name nothing. One unnamed event
+    used to turn the whole turnover over to timecode, so a clip cut at two ranges was QC-067
+    on both rows (review, 2026-11-11).
     """
-    if session.events and all(event.clip_name for event in session.events):
-        return _conform_by_use(rows, session.events, grades, rate, listed or set())
+    named = [event for event in session.events if event.clip_name]
+    unnamed = [event for event in session.events if not event.clip_name]
+    if not unnamed:
+        return _conform_by_use(rows, named, grades, rate, listed or set())
+    if named:
+        stems = {event.clip_stem.casefold() for event in named}
+        by_name = [row for row in rows if Path(row.clip_name).stem.casefold() in stems]
+        rest = [row for row in rows if Path(row.clip_name).stem.casefold() not in stems]
+        results = _conform_by_use(by_name, named, grades, rate, listed or set())
+        return results + _conform_all(rest, replace(session, events=unnamed), grades, rate)
     found = [session.candidates(row) for row in rows]
     claims: dict[int, list[str]] = {}
     for row, events in zip(rows, found, strict=True):
@@ -761,7 +780,7 @@ def _off_timeline(rows: list[ShotRow]) -> tuple[list[ShotRow], list[QCResult]]:
     return [row for row in rows if all(row is not gone for gone in dropped)], [note]
 
 
-def _collapse(rows: list[ShotRow]) -> list[ShotRow]:
+def _collapse(rows: list[ShotRow], folds: list[Fold] | None = None) -> list[ShotRow]:
     """One row per thing delivered, in timeline order of first use (user, 2026-09-23).
 
     A reference still (a color chart, a grey ball) is delivered **once per shot code and
@@ -785,6 +804,8 @@ def _collapse(rows: list[ShotRow]) -> list[ShotRow]:
         if folded.severity == "warning":
             others[key] = others.get(key, 0) + 1
         first.qc.append(folded)
+        if folds is not None:
+            folds.append(Fold(row, first, folded))
     order = {id(row): index for index, row in enumerate(rows)}
     return sorted(result, key=lambda row: order[id(row)])
 
@@ -998,10 +1019,13 @@ def _attach_audio(row: ShotRow, index: media_module.DirectoryIndex, settings: Sc
     """
     by_name = index.audio_matching(Path(row.clip_name).stem)
     row.audio_clip_count = len(by_name)
-    if len(by_name) == 1:
-        row.audio_path = media_module.remap(by_name[0].path, settings.path_map)
-
-    if row.audio_path is None or not row.audio_path.is_file():
+    if len(by_name) != 1:
+        return
+    listed = by_name[0].path
+    row.audio_path = media_module.remap(listed, settings.path_map)
+    # The index listed the file, so only a path map's rewrite needs looking up: a stat per
+    # plate is slow on a Drive mount (review, 2026-11-11).
+    if row.audio_path != listed and not row.audio_path.is_file():
         return
     try:
         row.audio = media_module.probe_audio(row.audio_path)

@@ -708,8 +708,10 @@ def check_aux_still(row: ShotRow) -> list[QCResult]:
     ]
 
 
-_NO_AMF_CAUSES = frozenset({"QC-012", "QC-075"})
-"""The errors that already say why a row has no AMF, so QC-046 does not say it again."""
+_NO_AMF_CAUSES = frozenset({"QC-012", "QC-066", "QC-067", "QC-075"})
+"""The errors that already say why a row has no AMF, so QC-046 does not say it again. An AMF
+is matched by the clip's timeline event, so a clip no event cuts (QC-066) or none can be told
+apart (QC-067) has none (review, 2026-11-11: Fix-it blamed a missing AMF that was there)."""
 
 
 def check_source_encoding(row: ShotRow) -> list[QCResult]:
@@ -720,7 +722,7 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
     renders nothing. Info on a row that delivers nothing. Since 2026-09-28 the only
     carrier is the AMF (`scan.Grades`), whose own problems are QC-075.
 
-    **Silent with no AMF when QC-075 or QC-012 already says why** (user, 2026-10-06: "Too
+    **Silent with no AMF when QC-075, QC-012, QC-066 or QC-067 already says why** (user, 2026-10-06: "Too
     much noise"): no AMF matched, or no file to match, is one cause and one error, and
     that error holds the row back on its own.
     """
@@ -1277,7 +1279,11 @@ def _failure(rule_id: str, message: str, severity: Severity = "error") -> QCResu
 
 
 def run_phase_b(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]:
-    """Verify one deliverable against the job that planned it, after the rename.
+    """Verify one deliverable against the job that planned it, at `job.destination`.
+
+    That is the temporary name, before the rename (`render.render_job` passes the job with
+    its destination set to the temp), so a file that fails never takes its final name; or a
+    file already landed that a dead worker's job is asked about again (`_accept_landed`).
 
     The job is the expectation and the file on disk is the claim, which is why this
     takes both: everything phase B checks (frame count, target size, rate, the source
@@ -1804,6 +1810,8 @@ def check_names_reparse(batch: Batch, show_pattern: str = naming.DEFAULT_SHOW_PA
     """
     results: list[QCResult] = []
     for row in batch.rows:
+        if row.rerun:
+            continue  # its files are being replaced, as in `check_row_complete`, often under a new code
         identity = effective_identity(row, show_pattern)
         for item in row.deliverables:
             if item.status != "done":
@@ -1860,12 +1868,12 @@ def cancel_rerun_refusal(row: ShotRow, show_pattern: str = naming.DEFAULT_SHOW_P
     for item in row.deliverables:
         fault = _identity_fault(naming.parse_output_name(item.name, show_pattern), identity)
         if fault is not None:
-            return f"{item.name} {fault}; put it back before cancelling"
+            return f"{item.name} {fault}; put it back before canceling"
     was, now = row.delivered_range, row.current
     if was is not None and now is not None and was != now:
         return (
             f"delivered at {was.in_frame}-{was.out_frame}, now trimmed to {now.in_frame}-{now.out_frame}; "
-            f"put the range back before cancelling"
+            f"put the range back before canceling"
         )
     return None
 

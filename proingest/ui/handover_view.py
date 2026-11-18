@@ -236,6 +236,9 @@ class HandoverView(QWidget):
         # The end of a name is what tells two apart: `..._Timeline_C2195_4.amf`.
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.header().setStretchLastSection(False)
+        # The pinned File Name covers column 0 where it is; a dragged one would slide
+        # under it (review, 2026-11-11).
+        self.table.header().setSectionsMovable(False)
         self.pinned = self._pinned_view()
 
         layout = QVBoxLayout(self)

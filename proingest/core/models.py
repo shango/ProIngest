@@ -105,6 +105,13 @@ FIX_IN_RESOLVE = "Fix in Resolve - "
 RED_WARNING_RULES = frozenset({"QC-089"})
 """Errors that color a row red and hold nothing back: the shot still renders."""
 
+TURNOVER_STOPPING_RULES = frozenset({"QC-001", "QC-002", "QC-004"})
+"""The turnover errors that leave it nothing to deliver: no EDL or CSV, one that will not
+parse, or one that is empty (`scan.scan_turnover` returns no rows, or rows with no cut).
+A turnover carrying one keeps the rows it had (UI_SPEC section 15), and they wait with it
+(`planner.held_turnovers`), as QC-069's do. Every other turnover error, such as QC-071,
+holds no clip on its own."""
+
 RESOLVE_FIX_RULES = frozenset(
     {
         "QC-001",  # the EDL or the metadata CSV is missing
