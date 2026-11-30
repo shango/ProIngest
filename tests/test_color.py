@@ -155,6 +155,82 @@ class TestAnInverseView:
             color.to_aces(color.inverse_view(self.VIEW[0], "No Such View"))
 
 
+class TestARec709Clip:
+    """A plate already in Rec.709 with no color files (user, 2026-11-25): the CSV's
+    `Input Color Space` is read as the plate's own view undone, so the delivered EXR holds
+    the source's code values."""
+
+    @pytest.mark.parametrize(
+        "name", ["Rec.709 (Scene)", "Rec.709-A", "rec709", " Rec.709 ", "BT.709", "ITU-R BT.709"]
+    )
+    def test_resolve_s_names_for_it_read_as_the_default_view_undone(self, name: str) -> None:
+        assert color.csv_encoding(name) == color.inverse_view(*color.DEFAULT_VIEW)
+
+    @pytest.mark.parametrize("name", ["Rec.709 Gamma 2.4", "Rec.709 BT.1886"])
+    def test_a_gamma_2_4_name_reads_as_the_bt1886_display_undone(self, name: str) -> None:
+        """Its own transfer, so the header does not call 2.4 code values gamma 2.2 (review)."""
+        assert color.csv_encoding(name) == color.inverse_view(*color.REC1886_VIEW)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Apple Log",
+            "Linear Rec.709 (sRGB)",
+            "rec709_display",
+            "Rec.709 Linear",
+            "Rec709 Lin",
+            "Rec.709 Log",
+            "Rec.709 HLG",
+            "Rec.709 PQ",
+            "Rec.709 ST2084",
+            "Rec.2020",
+        ],
+    )
+    def test_any_other_name_is_left_as_written(self, name: str) -> None:
+        """A config name is never reinterpreted, nor a linear, log or HDR one."""
+        assert color.csv_encoding(name) == name
+
+    @pytest.mark.parametrize("view", [color.DEFAULT_VIEW, color.REC1886_VIEW])
+    def test_the_plate_gives_back_its_code_values(self, view: tuple[str, str]) -> None:
+        """Across the whole cube, not one pixel: within 1/255 at the gamut's corners."""
+        ramp = np.linspace(0.0, 1.0, 16, dtype=np.float32)
+        pixels = np.stack(np.meshgrid(ramp, ramp, ramp, indexing="ij"), -1).reshape(64, 64, 3).copy()
+        expected = pixels.copy()
+        inverse = color.input_transform(color.inverse_view(*view))
+        color.apply(pixels, color.processor(inverse, color.output_transform(*view)))
+        assert np.abs(pixels - expected).max() < 1 / 255
+
+    def test_only_a_rec709_display_undone_takes_a_rec709_clf(self) -> None:
+        assert color.is_rec709_render(color.inverse_view(*color.REC1886_VIEW))
+        assert not color.is_rec709_render(color.inverse_view("sRGB - Display", color.DEFAULT_VIEW[1]))
+        assert not color.is_rec709_render("ACEScct")
+
+
+class TestAClfsDescriptors:
+    """Where a CLF is applied, by what it says it takes in (user, 2026-11-25: a Rec.709
+    plate still comes with a CLF)."""
+
+    def test_resolve_s_aces2065_clf_is_applied_in_aces(self, tmp_path: Path) -> None:
+        """The fixture's descriptor is turnover161's, word for word."""
+        assert not color.clf_on_source(color_fixtures.make_clf(tmp_path / "a.clf"))
+
+    def test_one_that_states_nothing_is_taken_for_one_of_resolve_s(self, tmp_path: Path) -> None:
+        assert not color.clf_on_source(color_fixtures.make_clf(tmp_path / "a.clf", descriptor=""))
+
+    @pytest.mark.parametrize("said", ["Rec.709", "Rec709", "Rec.709 Gamma 2.4", "ITU-R BT.709"])
+    def test_a_rec709_clf_is_applied_to_the_source_s_code_values(self, tmp_path: Path, said: str) -> None:
+        assert color.clf_on_source(color_fixtures.make_clf(tmp_path / "a.clf", descriptor=said))
+
+    @pytest.mark.parametrize(
+        ("said", "out"),
+        [("ACEScct", None), ("Rec.709", color_fixtures.ACES_DESCRIPTOR), ("Rec.709 Log", None)],
+    )
+    def test_anything_else_cannot_be_placed(self, tmp_path: Path, said: str, out: str | None) -> None:
+        path = color_fixtures.make_clf(tmp_path / "a.clf", descriptor=said, output_descriptor=out)
+        with pytest.raises(color.ColorError, match="cannot place in the chain"):
+            color.clf_on_source(path)
+
+
 class TestTheLegsAroundTheLooks:
     """Into ACES2065-1, each look there, and out to ACEScg (user, 2026-09-28)."""
 

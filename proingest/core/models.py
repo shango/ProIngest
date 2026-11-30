@@ -393,6 +393,12 @@ class GradeLook:
     cdl: tuple[float, ...] = ()
     """Slope, offset and power (three each), then saturation: ten numbers, for `cdl` only."""
 
+    on_source: bool = False
+    """A `clf` whose descriptors say it takes Rec.709 code values in and gives them back
+    (`color.clf_on_source`), so it is applied to the source's own pixels before the input
+    transform rather than in ACES2065-1 (user, 2026-11-25: a Rec.709 plate comes with a
+    CLF). Additive: an older batch's CLFs are ACES2065-1, as Resolve's are."""
+
     @property
     def label(self) -> str:
         """How the look is named to a person: the look, the CLF's file name, or the CDL."""
@@ -406,6 +412,8 @@ class GradeLook:
         data: dict[str, Any] = {"kind": self.kind, "name": self.name}
         if self.cdl:
             data["cdl"] = list(self.cdl)
+        if self.on_source:
+            data["on_source"] = True
         return data
 
     @classmethod
@@ -414,6 +422,7 @@ class GradeLook:
             kind=data["kind"],
             name=str(data["name"]),
             cdl=tuple(float(value) for value in data.get("cdl", [])),
+            on_source=bool(data.get("on_source", False)),
         )
 
 
@@ -585,6 +594,11 @@ class ShotRow:
     the schema version does not move and an older batch simply names no encoding.
     """
 
+    csv_input_color_space: str = ""
+    """The CSV's `Input Color Space` as written, kept beside `source_encoding` because a
+    Rec.709 name is stored as the encoding it is read as (`color.csv_encoding`), and the
+    QC messages, the Fix-it report and the EXR header quote what the CSV said. Additive."""
+
     source_encoding_origin: SourceEncodingOrigin | None = None
     """Which carrier named it, or None when nothing named one.
 
@@ -716,6 +730,7 @@ class ShotRow:
             "audio": self.audio.to_dict() if self.audio else None,
             "audio_clip_count": self.audio_clip_count,
             "source_encoding": self.source_encoding,
+            "csv_input_color_space": self.csv_input_color_space,
             "source_encoding_origin": self.source_encoding_origin,
             "approved": self.approved.to_dict() if self.approved else None,
             "grade": self.grade.to_dict() if self.grade else None,
@@ -755,6 +770,7 @@ class ShotRow:
             audio=AudioInfo.from_dict(data["audio"]) if data.get("audio") else None,
             audio_clip_count=int(data.get("audio_clip_count", 0)),
             source_encoding=data.get("source_encoding"),
+            csv_input_color_space=str(data.get("csv_input_color_space", "")),
             source_encoding_origin=data.get("source_encoding_origin"),
             approved=InOut.from_dict(data["approved"]) if data.get("approved") else None,
             grade=Grade.from_dict(data["grade"]) if data.get("grade") else None,

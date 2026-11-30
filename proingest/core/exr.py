@@ -86,6 +86,11 @@ to whoever wrote it (COLOR_AND_FORMAT, EXR metadata). Written only beside an enc
 so the header never carries a source for a name it does not state.
 """
 
+CSV_INPUT_COLOR_SPACE_ATTRIBUTE = "proingest/csv_input_color_space"
+"""The CSV's `Input Color Space` as written, beside the encoding it was read as: a Rec.709
+name is stored as a display's view undone (`color.csv_encoding`), and which of Resolve's
+names it was is otherwise lost (review, 2026-11-25). Absent when the CSV did not name it."""
+
 AMF_ATTRIBUTE = "proingest/amf"
 """The AMF the color came from, by file name (user, 2026-09-28)."""
 
@@ -301,6 +306,8 @@ def provenance(shot_color: clf.ShotColor) -> dict[str, Any]:
         header[SOURCE_ENCODING_ATTRIBUTE] = shot_color.source_encoding
         if shot_color.source_encoding_origin is not None:
             header[SOURCE_ENCODING_ORIGIN_ATTRIBUTE] = shot_color.source_encoding_origin
+        if shot_color.source_encoding_origin == "CSV" and shot_color.csv_input_color_space:
+            header[CSV_INPUT_COLOR_SPACE_ATTRIBUTE] = shot_color.csv_input_color_space
     if shot_color.amf:
         header[AMF_ATTRIBUTE] = shot_color.amf
     if shot_color.looks:

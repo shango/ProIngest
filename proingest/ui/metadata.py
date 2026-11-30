@@ -295,6 +295,8 @@ def _color_fields(row: ShotRow) -> list[Field]:
         fields.append(Field("Source encoding", row.source_encoding))
         if row.source_encoding_origin:
             fields.append(Field("Named by", row.source_encoding_origin))
+        if row.source_encoding_origin == "CSV" and row.csv_input_color_space not in ("", row.source_encoding):
+            fields.append(Field("CSV says", row.csv_input_color_space))
     grade = row.grade
     if grade is not None:
         fields.append(Field("AMF", grade.amf.name))

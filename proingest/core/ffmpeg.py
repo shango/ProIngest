@@ -1159,8 +1159,9 @@ def drawtext_literal(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%")
 
 
-BURN_IN_BOX = "black@0.3"
-"""The semi-transparent rectangle behind every burn-in, 30% opaque (user, 2026-10-05)."""
+BURN_IN_BOX = "black@0.4"
+"""The semi-transparent rectangle behind every burn-in, 40% opaque (user, 2026-10-05; "just
+a hair darker" than the first 30%, 2026-11-30)."""
 
 BURN_IN_PADDING = 8
 """How far the rectangle reaches past the text on each side, in pixels."""
@@ -1204,12 +1205,17 @@ def inset_graph(chain: Sequence[str], insets: Sequence[Inset], after: Sequence[s
         end = inset.start + inset.length
         links.append(
             f"movie={_filter_path(inset.path)},trim=start_frame={inset.start}:end_frame={end},"
-            f"setpts=PTS-STARTPTS,scale={inset.size[0]}:{inset.size[1]}:flags=lanczos"
-            f"{''.join(',' + step for step in inset.filters)}[p{index}]"
+            f"setpts=PTS-STARTPTS,scale={inset.size[0]}:{inset.size[1]}:flags=lanczos,"
+            f"{INSET_BORDER}{''.join(',' + step for step in inset.filters)}[p{index}]"
         )
         links.append(f"[m{index}][p{index}]overlay=x={inset.x}:y={inset.y}:eof_action=pass[m{index + 1}]")
     links.append(f"[m{len(insets)}]{','.join(after)}")
     return ";".join(links)
+
+
+INSET_BORDER = "drawbox=x=0:y=0:w=iw:h=ih:color=gray:t=2"
+"""A thin gray line around a picture in picture, inside its own edge so its size and place
+are unchanged (user, 2026-11-30)."""
 
 
 _OPTION_SPECIALS = "\\:'"

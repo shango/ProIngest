@@ -115,3 +115,6 @@ Run it with a real turnover on a Windows 11 machine with Google Drive for deskto
       Every `ffmpeg.exe` of the other workers ends within a second or two (their kill-on-close
       job), and the retried jobs land rather than fail QC-100 over a held `.part`. Press Stop
       mid reference encode: its `ffmpeg.exe` ends at once and the row reads stopped, not failed.
+- [ ] The Fix-it report's folds (2026-11-30): open a Fix-it report with more than four clips under
+      one thing to fix in Edge, the default browser: the clips are folded under "N clips. Show
+      them" and open on a click, and "Worth a look" is folded under the fixes.

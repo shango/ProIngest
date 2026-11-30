@@ -417,6 +417,68 @@ class TestShotColor:
         assert isinstance(output, ocio.DisplayViewTransform)
         assert (output.getDisplay(), output.getView()) == (color_fixtures.DISPLAY, color_fixtures.VIEW)
 
+    def test_a_source_made_for_the_view_passes_through_untouched(self) -> None:
+        """A Rec.709 clip with no color files (user, 2026-11-25) is the view undone, so the
+        view applied again is nothing: its code values exactly, not a round trip."""
+        rec709 = clf.ShotColor(
+            source_encoding=color.csv_encoding("Rec.709 (Scene)"),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert rec709.view_transforms() == []
+        pixels = np.array([[[0.0, 0.746, 1.0], [0.2, 0.0, 0.0]]], dtype=np.float32)
+        expected = pixels.copy()
+        color.apply(pixels, color.processor(*rec709.view_transforms()))
+        assert np.array_equal(pixels, expected)
+
+    def test_a_graded_source_made_for_the_view_still_gets_its_grade(self, tmp_path: Path) -> None:
+        graded = clf.ShotColor(
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(doubled(tmp_path),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert len(graded.view_transforms()) > 1
+
+    def test_a_rec709_clf_on_a_rec709_source_is_its_whole_chain(self, tmp_path: Path) -> None:
+        """User, 2026-11-25: a Rec.709 plate still comes with a CLF. One made for Rec.709 code
+        values is applied to them, and nothing else is: no trip into ACES and back."""
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", gain=1.5, descriptor="Rec.709")
+        graded = clf.ShotColor(
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(GradeLook("clf", str(clf_path), on_source=True),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert graded.passes_through()
+        pixels = np.array([[[0.2, 0.4, 0.6]]], dtype=np.float32)
+        color.apply(pixels, color.processor(*graded.view_transforms()))
+        assert np.allclose(pixels, [[[0.3, 0.6, 0.9]]], atol=1e-6)
+
+    def test_a_rec709_clf_goes_before_the_input_transform_beside_an_aces_look(self, tmp_path: Path) -> None:
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", descriptor="Rec.709")
+        graded = clf.ShotColor(
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(GAMUT_COMPRESS, GradeLook("clf", str(clf_path), on_source=True)),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert not graded.passes_through()
+        first, second, *_ = graded.view_transforms()
+        assert isinstance(first, ocio.FileTransform) and isinstance(second, ocio.DisplayViewTransform)
+
+    def test_a_rec709_clf_on_any_other_source_is_refused(self, tmp_path: Path) -> None:
+        """QC-076 holds the row at scan; this is the render's own guard."""
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", descriptor="Rec.709")
+        wrong = clf.ShotColor(
+            source_encoding="ACEScct",
+            looks=(GradeLook("clf", str(clf_path), on_source=True),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        with pytest.raises(clf.ClfError, match=r"Rec\.709 code values"):
+            wrong.view_transforms()
+
     def test_the_display_follows_the_amf(self) -> None:
         """Gamma 2.2 Rec.709 is turnover097's; it renders mid grey differently from sRGB."""
         gamma = clf.ShotColor(
@@ -471,6 +533,25 @@ class TestShotColorFromRow:
 
     def test_a_row_naming_no_encoding_gets_a_chain_that_names_none(self) -> None:
         assert clf.shot_color(row()).source_encoding is None
+
+    def test_a_rec709_clip_with_no_amf_goes_out_in_its_own_display(self) -> None:
+        """A gamma 2.4 clip keeps its code values and its header says Rec.1886, not the
+        default view's gamma 2.2 (review, 2026-11-25)."""
+        gamma24 = row(source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"), source_encoding_origin="CSV")
+        gamma24.csv_input_color_space = "Rec.709 Gamma 2.4"
+        shot_color = clf.shot_color(gamma24)
+        assert (shot_color.display, shot_color.view) == color.REC1886_VIEW
+        assert shot_color.passes_through() and shot_color.view_transforms() == []
+        assert shot_color.csv_input_color_space == "Rec.709 Gamma 2.4"
+
+    def test_an_amf_s_display_still_decides_for_a_rec709_clip(self, tmp_path: Path) -> None:
+        """With an AMF, the plate goes out through its output transform, as Resolve's does."""
+        graded = row(source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"), source_encoding_origin="CSV")
+        display, view = color.DEFAULT_VIEW
+        graded.grade = Grade(amf=tmp_path / "x.amf", display=display, view=view)
+        shot_color = clf.shot_color(graded)
+        assert (shot_color.display, shot_color.view) == color.DEFAULT_VIEW
+        assert not shot_color.passes_through()
 
 
 class TestMotionEffects:

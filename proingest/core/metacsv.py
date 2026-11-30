@@ -102,6 +102,11 @@ class MetaCsv:
     QC-064 at turnover scope: ignoring such a clip is the intended behaviour, and a whole
     turnover ignored is what wants saying out loud."""
 
+    by_hand: list[str] = field(default_factory=list)
+    """`File Name` of every clip typed as a lens grid, which Ben delivers by hand (user,
+    2026-11-30: "lensgrid is defunct I believe. But if it's discovered, it's ben delivering
+    by hand"). Not a row and not an error; the scan says so once (QC-090)."""
+
     qc: list[QCResult] = field(default_factory=list)
     """Turnover-scope findings about the file itself."""
 
@@ -321,6 +326,9 @@ def read(path: Path, show_pattern: str = naming.DEFAULT_SHOW_PATTERN) -> MetaCsv
         if not shot_type:
             result.ignored.append(file_name)
             continue
+        if LENS_GRID.fullmatch(shot_type.strip()):
+            result.by_hand.append(file_name)
+            continue
         shot = _shot(_value(record, shot_positions), show_pattern)
         scene = _value(record, scene_positions)
         # Every kind carries Resolve's `Start TC` and the take, so its cut can be read by
@@ -384,6 +392,9 @@ def _hdri(file_name: str, shot: str, shot_type: str, scene: str, named: bool) ->
     kind = hdri if named else None
     return MetaRow(file_name, shot, shot_type, kind, index if named else None, scene, tuple(notes), hdri=True)
 
+
+LENS_GRID = re.compile(r"lens\s?grid\d{0,2}", re.IGNORECASE)
+"""`lensgrid`, as WORKFLOW's vocabulary spells it, in any case, with or without a number."""
 
 _STYLE_FRAME = re.compile(r"styleframe(?P<index>\d{1,2})?", re.IGNORECASE)
 

@@ -132,6 +132,10 @@ class ShotColor:
     source_encoding_origin: SourceEncodingOrigin | None = None
     """Which carrier named it, carried so the delivered EXR header can say."""
 
+    csv_input_color_space: str = ""
+    """The CSV's `Input Color Space` as written, for the EXR header beside the encoding it
+    was read as (`ShotRow.csv_input_color_space`)."""
+
     looks: tuple[GradeLook, ...] = ()
     """The AMF's looks in order: the Reference Gamut Compress, then the CLF nodes."""
 
@@ -145,18 +149,21 @@ class ShotColor:
     def plate_transforms(self) -> list[ocio.Transform]:
         """Into ACES2065-1, the looks in order, out to ACEScg: the scene linear chain.
 
-        One leg when there is no look, which is the same pixels in one transform. A plate
-        goes on through `view_transforms` since 2026-11-06 (user).
+        One leg when there is no look, which is the same pixels in one transform. A CLF
+        made for Rec.709 code values (`GradeLook.on_source`) comes first, on the source's
+        own pixels. A plate goes on through `view_transforms` since 2026-11-06 (user).
         """
         if self.source_encoding is None:
             raise ClfError(
                 f"no source encoding: nothing turns these pixels into {color.ACES} "
                 f"or {color.PLATE_SPACE}. QC-046 and QC-047 report this before a render"
             )
-        if not self.looks:
-            return [color.input_transform(self.source_encoding)]
-        legs: list[ocio.Transform] = [color.to_aces(self.source_encoding)]
-        for look in self.looks:
+        legs = self._source_legs()
+        scene = [look for look in self.looks if not look.on_source]
+        if not scene:
+            return [*legs, color.input_transform(self.source_encoding)]
+        legs.append(color.to_aces(self.source_encoding))
+        for look in scene:
             if look.kind == "look":
                 legs.append(color.look_transform(look.name))
             elif look.kind == "cdl":
@@ -166,15 +173,45 @@ class ShotColor:
         legs.append(color.to_plate())
         return legs
 
+    def passes_through(self) -> bool:
+        """Whether the plate keeps the source's code values: a display referred source, a
+        Rec.709 clip among them (user, 2026-11-25), seen through the very view it was made
+        for, with no look in ACES2065-1. The view undone and done again is nothing.
+
+        One answer for the render (`view_transforms`) and the audit line (QC-048), so the
+        record cannot describe a chain the plate did not go through.
+        """
+        return (
+            self.display is not None
+            and self.view is not None
+            and self.source_encoding == color.inverse_view(self.display, self.view)
+            and all(look.on_source for look in self.looks)
+        )
+
     def view_transforms(self) -> list[ocio.Transform]:
         """The scene linear chain, then the AMF's output transform: a plate and a reference.
 
         Everything up to linear ACEScg is shared with `plate_transforms`, which is why
-        this is that chain plus one leg rather than a chain of its own.
+        this is that chain plus one leg rather than a chain of its own. A source that
+        `passes_through` gets its Rec.709 CLFs alone, or no transform at all: its code
+        values exactly, in half the time of the round trip.
         """
         if self.display is None or self.view is None:
             raise ClfError("no output transform: the clip's AMF names none the config has (QC-079)")
+        if self.passes_through():
+            return self._source_legs()
         return [*self.plate_transforms(), color.output_transform(self.display, self.view)]
+
+    def _source_legs(self) -> list[ocio.Transform]:
+        """The CLFs made for Rec.709 code values, which only a Rec.709 source has."""
+        legs: list[ocio.Transform] = [
+            color.clf_transform(Path(look.name)) for look in self.looks if look.on_source
+        ]
+        if legs and not color.is_rec709_render(self.source_encoding or ""):
+            raise ClfError(
+                f"a CLF made for Rec.709 code values cannot be applied to {self.source_encoding} (QC-076)"
+            )
+        return legs
 
 
 def resolved_encoding(row: ShotRow) -> str | None:
@@ -263,10 +300,17 @@ def shot_color(row: ShotRow) -> ShotColor:
     """
     grade = row.grade
     shown = (grade.display, grade.view) if grade is not None and grade.display and grade.view else None
+    encoding = resolved_encoding(row)
+    if grade is None and encoding is not None:
+        # No AMF names an output transform, so a display referred source, a Rec.709 clip
+        # (user, 2026-11-25), stays in its own display rather than DEFAULT_VIEW's: the plate
+        # keeps its code values and the EXR header names the transfer they are in.
+        shown = color.view_undone(encoding)
     display, view = shown or color.DEFAULT_VIEW
     return ShotColor(
-        source_encoding=resolved_encoding(row),
+        source_encoding=encoding,
         source_encoding_origin=row.source_encoding_origin,
+        csv_input_color_space=row.csv_input_color_space,
         looks=grade.looks if grade is not None else (),
         amf=grade.amf.name if grade is not None else "",
         display=display,

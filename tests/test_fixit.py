@@ -14,6 +14,8 @@ from tests.fixtures import media as fixtures
 
 FOLDER = "turnover134_09_29_26_sethcarroll"
 DAY = date(2026, 10, 6)
+UNKNOWN_SPACE = "Cineon Film Log"
+"""An Input Color Space the pinned config lacks and `color.csv_encoding` leaves as written."""
 
 
 def scanned(folder: Path) -> Batch:
@@ -41,7 +43,7 @@ class TestTheReport:
         report = only(batch)
         assert report.items == [] and report.blocked == 0
         page = fixit.render(batch, DAY)
-        assert fixit.NOTHING_TO_FIX in page and "Nothing held back" in page
+        assert fixit.NOTHING_TO_FIX in page and "Every clip is ready." in page
 
     def test_a_clip_with_no_color_at_all_is_one_item_and_it_holds_the_clip(self, tmp_path: Path) -> None:
         """No AMF and no Input Color Space in the CSV: nothing says what color it is in (QC-046)."""
@@ -52,7 +54,7 @@ class TestTheReport:
         assert item.blocks and item.advice.where == "resolve"
         assert [clip.name for clip in item.clips] == ["MELT0001_pl01"]
         assert item.clips[0].who == "MELT0001 plate"
-        assert report.blocked == 1 and fixit._status(report) == "1 of 3 clips held back"
+        assert report.blocked == 1 and fixit._status(report) == "1 of 3 clips are waiting. 2 are ready."
 
     def test_a_red_warning_is_worth_a_look_and_holds_nothing_back(self, tmp_path: Path) -> None:
         batch = scanned(turnover(tmp_path, shots=1))
@@ -80,15 +82,15 @@ class TestTheReport:
         report = only(scanned(folder))
         item = titled(report, fixit.ADVICE["QC-046"].title)
         assert [clip.who for clip in item.clips] == ["MELT0001 plate", "MELT0002 plate", "MELT0003 plate"]
-        assert fixit._status(report) == "Every clip held back"
+        assert fixit._status(report) == "Every clip is waiting."
 
     def test_an_unknown_color_space_from_the_csv_is_reported_by_the_csv(self, tmp_path: Path) -> None:
-        """INCA6010 (2026-10-12): no AMF, and the CSV's Input Color Space is 'Rec.709 (Scene)',
-        which the config lacks. It is the clip's input color space, not its grade, and the
-        CSV said it, not an AMF."""
+        """INCA6010 (2026-10-12): no AMF, and the CSV's Input Color Space is one the config
+        lacks. It is the clip's input color space, not its grade, and the CSV said it, not an
+        AMF. INCA6010's own 'Rec.709 (Scene)' renders since 2026-11-25 (`color.csv_encoding`)."""
         folder = turnover(tmp_path, shots=2)
         rows = [("MELT0001_pl01", "MELT0001", "pl01"), ("MELT0002_pl01", "MELT0002", "pl01")]
-        fixtures.make_meta_csv(folder / "metadata.csv", rows, input_color_space="Rec.709 (Scene)")
+        fixtures.make_meta_csv(folder / "metadata.csv", rows, input_color_space=UNKNOWN_SPACE)
         for path in folder.glob("*.amf"):
             path.unlink()
         batch = scanned(folder)
@@ -96,7 +98,7 @@ class TestTheReport:
         assert [clip.name for clip in item.clips] == ["MELT0001_pl01", "MELT0002_pl01"]
         assert all(clip.named_by.endswith("Input Color Space column") for clip in item.clips)
         page = fixit.render(batch, DAY)
-        assert page.count("Rec.709 (Scene)") == 1, "the message once, every clip under it"
+        assert page.count(UNKNOWN_SPACE) == 1, "the message once, every clip under it"
         assert "<code>MELT0001_pl01</code> - MELT0001 plate, at 01:00:00:00 on the timeline" in page
         assert "<code>MELT0002_pl01</code> - MELT0002 plate, at 01:00:00:04 on the timeline" in page
 
@@ -105,16 +107,14 @@ class TestTheReport:
         fixtures.make_meta_csv(
             folder / "metadata.csv",
             [("MELT0001_pl01", "MELT0001", "pl01")],
-            input_color_space="Rec.709 (Scene)",
+            input_color_space=UNKNOWN_SPACE,
         )
         for path in folder.glob("*.amf"):
             path.unlink()
         batch = scanned(folder)
         (clip,) = titled(only(batch), fixit.ADVICE["QC-047"].title).clips
-        assert clip.detail.startswith(
-            "No AMF was matched to this clip, so the metadata CSV's Input Color Space"
-        )
-        assert "'Rec.709 (Scene)'" in clip.detail
+        assert clip.detail.startswith("No AMF matched this clip, so the metadata CSV was used.")
+        assert f"'{UNKNOWN_SPACE}'" in clip.detail
         assert "the clip's AMF" not in fixit.render(batch, DAY)
 
     def test_an_amf_passed_over_is_named_with_the_csv_s_color_space(self) -> None:
@@ -126,7 +126,7 @@ class TestTheReport:
         row.source_encoding_origin = "CSV"
         said = fixit._color_space_detail(row, QCResult("QC-047", "error", "row", "source encoding"))
         assert said.startswith(
-            "x_3.amf grades video clip 4 of the EDL (event 004) but names B.mov. So the metadata"
+            "x_3.amf grades video clip 4 of the EDL (event 004) but names B.mov, so the metadata CSV"
         )
 
     def test_a_color_space_from_nowhere_the_tool_can_show_asks_for_a_look(self) -> None:
@@ -146,7 +146,7 @@ class TestTheReport:
         amf.write_text(text[:start] + text[end + len("</aces:inputTransform>") :])
         item = titled(only(scanned(folder)), fixit.ADVICE["QC-046"].title)
         assert "no AMF" not in item.advice.explain and "It has no AMF" not in item.advice.explain
-        assert item.clips[0].detail == f"{amf.name} names no input transform"
+        assert item.clips[0].detail == "Its AMF has no camera color setting in it."
         # Review, 2026-11-08: it said "no AMF, and no Input Color Space" of a clip whose AMF matched.
         assert item.clips[0].named_by == f"the AMF ({amf.name})"
 
@@ -328,8 +328,8 @@ class TestWhatHolds:
         report = only(batch)
         item = titled(report, fixit.ADVICE["QC-071"].title)
         assert not item.blocks
-        assert report.blocked == 0 and fixit._status(report) == "Nothing held back"
-        assert "Does not stop the delivery." in fixit._item_html(item)
+        assert report.blocked == 0 and fixit._status(report) == "Every clip is ready."
+        assert "Does not hold any clip back." in fixit._item_html(item)
 
     def test_a_turnover_with_no_edl_delivers_nothing(self, tmp_path: Path) -> None:
         found = Turnover(turnover_id="t1", folder=tmp_path / FOLDER)
@@ -337,10 +337,10 @@ class TestWhatHolds:
         report = only(Batch(name="b", turnovers=[found]))
         item = titled(report, fixit.ADVICE["QC-001"].title)
         assert item.blocks
-        assert "Stops this turnover from being delivered." in fixit._item_html(item)
+        assert "Nothing in this turnover can be delivered until it is fixed." in fixit._item_html(item)
         assert "Stops these clips" not in fixit._item_html(item)
-        assert fixit._status(report) == "Nothing can be delivered"
-        assert 'class="blocks">Nothing can be delivered' in fixit.render(
+        assert fixit._status(report) == "Nothing can be delivered yet."
+        assert "One thing to fix. Nothing can be delivered yet." in fixit.render(
             Batch(name="b", turnovers=[found]), DAY
         )
 
@@ -349,7 +349,7 @@ class TestWhatHolds:
         batch.turnovers[0].qc.append(QCResult("QC-069", "error", "turnover", "not there any more"))
         report = only(batch)
         assert report.whole and report.blocked == report.clips == 2
-        assert fixit._status(report) == "Every clip held back"
+        assert fixit._status(report) == "Every clip is waiting."
         page = fixit.render(batch, DAY)
         assert fixit.FOLDER_MOVED in page and fixit.NOTHING_TO_FIX not in page
 
@@ -357,7 +357,92 @@ class TestWhatHolds:
         batch = scanned(turnover(tmp_path))
         batch.rows[0].qc.append(QCResult("QC-067", "error", "row", "two events"))
         item = titled(only(batch), fixit.ADVICE["QC-067"].title)
-        assert item.blocks and "Stops these clips from being delivered." in fixit._item_html(item)
+        assert item.blocks and item in fixit.to_fix(only(batch))
+
+
+class TestForBen:
+    """User, 2026-11-30: "Ben is colorist and editor. He is the one who runs Resolve and does
+    all the exports. It's up to him to discover and fix all issues. He is not technical and is
+    scared off by a huge list of errors even though they are all due to one issue."
+    """
+
+    URN = "urn:ampas:aces:transformId:v2.0:CSC.Apple.AppleLog_WideGamut_to_ACES.a2.v1"
+
+    def wrong_camera(self, tmp_path: Path, shots: int, urns: list[str] | None = None) -> Batch:
+        """Turnover182's shape: every AMF names a camera ProIngest has no conversion for, and the
+        metadata CSV says Apple Log."""
+        folder = turnover(tmp_path, shots=shots)
+        rows = [(f"MELT{n:04d}_pl01", f"MELT{n:04d}", "pl01") for n in range(1, shots + 1)]
+        fixtures.make_meta_csv(folder / "metadata.csv", rows, input_color_space="Apple Log")
+        for index, amf in enumerate(sorted(folder.glob("*.amf"), key=lambda p: int(p.name.split("_")[-3]))):
+            urn = (urns or [self.URN])[index % len(urns or [self.URN])]
+            text = amf.read_text()
+            start = text.index("<aces:inputTransform")
+            end = text.index("</aces:inputTransform>") + len("</aces:inputTransform>")
+            block = f"<aces:inputTransform><aces:transformId>{urn}</aces:transformId></aces:inputTransform>"
+            amf.write_text(text[:start] + block + text[end:])
+        return scanned(folder)
+
+    def test_one_wrong_setting_on_many_clips_is_one_thing_to_fix(self, tmp_path: Path) -> None:
+        shots = fixit.FOLD_ABOVE + 2
+        batch = self.wrong_camera(tmp_path, shots)
+        report = only(batch)
+        (item,) = report.items
+        assert fixit.heading(item) == "The camera color setting looks wrong on six clips."
+        assert fixit.headline(report) == "One thing to fix. Every clip is waiting."
+        page = fixit.render(batch, DAY)
+        assert page.count(self.URN) == 1, "the cause once, above the clips"
+        assert "The metadata CSV says: Apple Log" in page
+        assert f"<details><summary>{shots} clips. Show them</summary>" in page
+        assert page.count("<code>MELT") == shots, "every clip still named, inside the fold"
+        assert "Reported by" not in page, "the detail already says where it came from"
+        assert "When that is done, re-scan the turnover in ProIngest." in page
+
+    def test_two_wrong_settings_are_two_things_to_fix(self, tmp_path: Path) -> None:
+        other = self.URN.replace("AppleLog_WideGamut", "SomeOtherLog")
+        report = only(self.wrong_camera(tmp_path, 4, [self.URN, other]))
+        assert len(report.items) == 2 and fixit.headline(report).startswith("2 things to fix.")
+
+    def test_a_few_clips_are_listed_in_the_open(self, tmp_path: Path) -> None:
+        page = fixit.render(self.wrong_camera(tmp_path, fixit.FOLD_ABOVE), DAY)
+        assert "<details><summary>" not in page
+
+    def test_a_rule_with_a_detail_per_clip_stays_one_thing_to_fix(self, tmp_path: Path) -> None:
+        batch = scanned(turnover(tmp_path, shots=3))
+        for row in batch.rows:
+            row.qc.append(QCResult("QC-014", "error", "row", f"{row.clip_name} is cut short"))
+        report = only(batch)
+        (item,) = report.items
+        assert fixit.heading(item) == "Three files in the folder will not open."
+        assert len(fixit.clip_groups(item.clips)) == 3
+
+    def test_notes_are_folded_under_the_fixes_and_open_when_they_are_all_there_is(
+        self, tmp_path: Path
+    ) -> None:
+        batch = scanned(turnover(tmp_path, shots=1))
+        batch.rows[0].qc.append(QCResult("QC-028", "warning", "row", "no timecode"))
+        assert '<details class="notes" open>' in fixit.render(batch, DAY)
+        batch.rows[0].qc.append(QCResult("QC-012", "error", "row", "missing"))
+        page = fixit.render(batch, DAY)
+        assert '<details class="notes"><summary>Worth a look: One note.' in page
+
+    def test_a_lens_grid_is_worth_a_look_to_deliver_by_hand(self, tmp_path: Path) -> None:
+        batch = scanned(turnover(tmp_path, shots=2, shot_types=["pl01", "lensgrid"]))
+        report = only(batch)
+        (item,) = fixit.worth_a_look(report)
+        assert item.advice is fixit.ADVICE["QC-090"] and not item.blocks
+        assert [clip.name for clip in item.clips] == ["MELT0002_pl01"]
+        assert fixit.headline(report) == "Every clip is ready."
+
+    def test_the_page_never_speaks_of_its_reader_as_someone_else(self) -> None:
+        said = [fixit.NOTHING_TO_FIX, fixit.PROINGEST_HOLDS, fixit.FOLDER_MOVED, fixit.DUPLICATE_ROW]
+        said += [
+            text
+            for advice in [*fixit.ADVICE.values(), fixit.NO_PLATE]
+            for text in (advice.title, advice.many, advice.explain)
+        ]
+        banned = ("the tool", "the editor", "the colorist", "ben", "config", "transform id", "held back")
+        assert not [text for text in said if any(word in text.lower() for word in banned)]
 
 
 class TestTheCount:
@@ -374,7 +459,7 @@ class TestTheCount:
         batch.rows.append(hdri)
         report = only(batch)
         assert (report.blocked, report.clips) == (1, 2)
-        assert fixit._status(report) == "1 of 2 clips held back"
+        assert fixit._status(report) == "1 of 2 clips are waiting. 1 is ready."
 
     def test_a_clip_held_by_the_editor_s_own_error_is_counted(self, tmp_path: Path) -> None:
         """QC-031 holds the row (`planner.holding_errors`) and has no words for Ben."""
@@ -382,9 +467,9 @@ class TestTheCount:
         batch.rows[0].qc.append(QCResult("QC-031", "error", "row", "In/Out outside"))
         report = only(batch)
         assert report.items == [] and report.blocked == 1
-        assert fixit._status(report) == "1 of 2 clips held back"
+        assert fixit._status(report) == "1 of 2 clips are waiting. 1 is ready."
         page = fixit.render(batch, DAY)
-        assert fixit.NOTHING_TO_FIX not in page and fixit.EDITOR_HOLDS in page
+        assert fixit.NOTHING_TO_FIX not in page and fixit.PROINGEST_HOLDS in page
 
     def test_a_skipped_clip_is_not_listed_or_counted(self, tmp_path: Path) -> None:
         batch = scanned(turnover(tmp_path))
@@ -392,7 +477,7 @@ class TestTheCount:
         batch.rows[0].qc.append(QCResult("QC-012", "error", "row", "missing"))
         report = only(batch)
         assert report.items == [] and (report.blocked, report.clips) == (0, 1)
-        assert fixit._status(report) == "Nothing held back"
+        assert fixit._status(report) == "Every clip is ready."
 
 
 class TestTurnover161:

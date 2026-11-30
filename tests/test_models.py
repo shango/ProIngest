@@ -185,6 +185,18 @@ class TestShotRow:
         assert not make_row().was_edited
         assert make_row(current=InOut(1001, 1300)).was_edited
 
+    def test_the_csv_s_input_color_space_round_trips_and_an_old_batch_has_none(self) -> None:
+        row = make_row(csv_input_color_space="Rec.709 (Scene)")
+        assert ShotRow.from_dict(row.to_dict()).csv_input_color_space == "Rec.709 (Scene)"
+        older = row.to_dict()
+        del older["csv_input_color_space"]
+        assert ShotRow.from_dict(older).csv_input_color_space == ""
+
+    def test_a_rec709_clf_round_trips_and_an_older_one_is_in_aces(self) -> None:
+        look = GradeLook("clf", "/t/n.clf", on_source=True)
+        assert GradeLook.from_dict(look.to_dict()) == look
+        assert GradeLook.from_dict({"kind": "clf", "name": "/t/n.clf"}).on_source is False
+
     def test_the_scene_round_trips(self) -> None:
         assert ShotRow.from_dict(make_row(scene="Laser").to_dict()).scene == "Laser"
 

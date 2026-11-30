@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from proingest.core import naming, planner, qc, scan, stringout
+from proingest.core import color, naming, planner, qc, scan, stringout
 from proingest.core.models import Batch, Deliverable, FrameRate, InOut, ShotRow, Turnover
 from tests.fixtures import color as color_fixtures
 from tests.fixtures import media as fixtures
@@ -182,6 +182,19 @@ class TestScanTurnover:
         assert len(found) == 1
         assert "MELT0002_pl01" in found[0].message
         assert found[0].severity == "warning"
+
+    @pytest.mark.parametrize("typed", ["lensgrid", "LensGrid01", "lens grid"])
+    def test_a_lens_grid_is_left_for_ben_to_deliver_by_hand(self, tmp_path: Path, typed: str) -> None:
+        """User, 2026-11-30, of turnover182's `Distortion Grid-24mm.mov`: "lensgrid is defunct I
+        believe. But if it's discovered, it's ben delivering by hand." Not held, not QC-010."""
+        folder = tmp_path / GOOD_FOLDER
+        fixtures.make_turnover(folder, shots=2, frames=4, shot_types=["pl01", typed])
+        turnover, rows = scan.scan_turnover(folder, "t1")
+        assert [row.clip_name for row in rows] == ["MELT0001_pl01"]
+        (found,) = [r for r in turnover.qc if r.rule_id == "QC-090"]
+        assert found.severity == "warning" and found.message.endswith(": MELT0002_pl01")
+        # The info QC-068 says the same of a clip with no Shot Type; nothing that reaches Ben.
+        assert not [r for r in turnover.qc if r.rule_id in ("QC-010", "QC-068") and r.severity != "info"]
 
     def test_a_turnover_nobody_filled_in_delivers_nothing_and_says_so(self, tmp_path: Path) -> None:
         folder = tmp_path / GOOD_FOLDER
@@ -636,6 +649,66 @@ class TestTheAmf:
         (said,) = [result for result in row.qc if result.rule_id == "QC-009"]
         assert said.severity == "info" and said.message.startswith("Clip ungraded in Resolve project")
         assert planner.plannable_identity(row) is not None
+
+    def test_an_event_with_no_amf_in_rec709_renders_from_the_csv(self, tmp_path: Path) -> None:
+        """User, 2026-11-25: a plate already in Rec.709 with no color files is delivered as
+        the standard EXR from the Rec.709 files. It was QC-047, held (INCA6010)."""
+        folder = self.folder(tmp_path)
+        rows = [("MELT0001_pl01", "MELT0001", "pl01")]
+        fixtures.make_meta_csv(folder / "metadata.csv", rows, input_color_space="Rec.709 (Scene)")
+        self.amf(folder).unlink()
+        _, row = self.scanned(folder)
+        assert not row.errors() and row.grade is None
+        assert row.source_encoding == color.inverse_view(*color.DEFAULT_VIEW)
+        assert row.source_encoding_origin == "CSV"
+        assert row.csv_input_color_space == "Rec.709 (Scene)", "what the CSV said, kept beside it"
+        assert planner.plannable_identity(row) is not None
+
+    def clf_said(self, folder: Path, descriptor: str) -> None:
+        """The fixture event's one CLF, rewritten to say it takes `descriptor` in and out."""
+        (path,) = folder.glob("*.clf")
+        color_fixtures.make_clf(path, descriptor=descriptor)
+
+    def test_a_rec709_plate_with_its_clf_renders_from_the_csv(self, tmp_path: Path) -> None:
+        """User, 2026-11-25: "there will still be a clf file with a pl that is rec709". Its AMF
+        names no input transform, so the CSV's stays (it was QC-046, held), and its CLF is
+        made for Rec.709 code values, so it is applied to them."""
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=1, frames=4, source_encoding=None)
+        rows = [("MELT0001_pl01", "MELT0001", "pl01")]
+        fixtures.make_meta_csv(folder / "metadata.csv", rows, input_color_space="Rec.709 (Scene)")
+        self.clf_said(folder, "Rec.709")
+        _, row = self.scanned(folder)
+        assert not row.errors() and row.grade is not None
+        assert (row.source_encoding, row.source_encoding_origin) == (
+            color.inverse_view(*color.DEFAULT_VIEW),
+            "CSV",
+        )
+        assert [(look.kind, look.on_source) for look in row.grade.looks] == [("look", False), ("clf", True)]
+        assert planner.plannable_identity(row) is not None
+
+    def test_an_amf_naming_no_input_transform_leaves_the_csv_s_standing(self, tmp_path: Path) -> None:
+        folder = fixtures.make_turnover(tmp_path / GOOD_FOLDER, shots=1, frames=4, source_encoding=None)
+        rows = [("MELT0001_pl01", "MELT0001", "pl01")]
+        fixtures.make_meta_csv(folder / "metadata.csv", rows, input_color_space="Apple Log")
+        _, row = self.scanned(folder)
+        assert not row.errors() and row.grade is not None
+        assert (row.source_encoding, row.source_encoding_origin) == ("Apple Log", "CSV")
+
+    def test_a_rec709_clf_on_a_clip_in_another_space_is_qc_076(self, tmp_path: Path) -> None:
+        """The fixture's AMF says ACEScct: there is nowhere in that chain to apply it."""
+        folder = self.folder(tmp_path)
+        self.clf_said(folder, "Rec.709")
+        _, row = self.scanned(folder)
+        (held,) = [result for result in row.errors() if result.rule_id == "QC-076"]
+        assert "made for Rec.709 code values" in held.message and "ACEScct" in held.message
+
+    def test_a_clf_in_a_space_the_tool_cannot_place_is_qc_076(self, tmp_path: Path) -> None:
+        folder = self.folder(tmp_path)
+        self.clf_said(folder, "ACEScct")
+        _, row = self.scanned(folder)
+        (held,) = [result for result in row.errors() if result.rule_id == "QC-076"]
+        assert "cannot place in the chain" in held.message
+        assert row.grade is not None and [look.kind for look in row.grade.looks] == ["look"]
 
     def test_the_amf_wins_over_the_csv_color_space(self, tmp_path: Path) -> None:
         folder = self.folder(tmp_path)

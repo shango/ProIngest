@@ -183,18 +183,26 @@ beside the two spreadsheets (asking for a delivery root first when there is none
 the default browser, not in a panel, so it is a file the editor can send on. Enabled with a batch
 that has rows, except during a scan; refused with the expiry modal once the build has expired.
 
-It is for Ben, the colorist, who knows basic editing and color and is not a Resolve expert: what
-he needs to change, in plain words, with no rule IDs (`core/fixit.py`). Per turnover, a status
-("2 of 18 clips blocked", "Every clip blocked", "Nothing blocking"), then items grouped under
-**Fix in Resolve**, **Fix in the turnover folder** and **Worth a look**, those that stop delivery
-first. Each item is one rule's sentence (`fixit.ADVICE`) with every clip it applies to listed once
-under it, **each named by its shot** (`SECA0009 plate`), even when it is every clip of the
-turnover (user, 2026-10-07: "If it's every clip, list each clip in the fixit item"); a clip whose
-Shot or Shot Type did not read is named by what the CSV says (`SECA0009 HDRI`, or "no Shot in the
-metadata"). What is particular to a clip goes beside it (how far a cut misses its file, which side lacks handles). One item is not a rule:
-a shot with reference clips and no plate (the
-check that would have caught turnover134's mirror ball typed SECA0001). The editor's own findings
-(In/Out edits, the delivery root, a run) are not Ben's and are left out. Built from the results
+It is for Ben, who is the colorist and the editor both (user, 2026-11-30): he runs Resolve, makes
+every export, runs ProIngest, and finds and fixes every issue himself. He is not technical, the
+project's color settings are set up for him, and a long list of errors scares him off even when one
+cause is behind all of it. So the page is written to him, by the voice rules in `core/fixit.py`'s
+docstring: no "the editor" or "the tool" as somebody else, headings that say what looks wrong in his
+work in Resolve's words, no rule IDs. Per turnover, **the things to fix are counted before the clips
+they hold** ("One thing to fix. Every clip is waiting.", "3 things to fix. 2 of 5 clips are waiting.
+3 are ready."), then the things to fix as a numbered list, each tagged **In Resolve** or **In the
+turnover folder**, those that hold a clip first, then "When that is done, re-scan the turnover in
+ProIngest." **One cause is one thing to fix** (`Advice.by_cause`): fourteen clips set to one wrong
+camera are one item, two different wrong cameras are two. Each item lists every clip it applies to
+(user, 2026-10-07: "If it's every clip, list each clip in the fixit item"), **each named by its
+shot** (`SECA0009 plate`), and **more than four are folded under their count** ("14 clips. Show
+them", `fixit.FOLD_ABOVE`), the shared detail staying above the fold. A clip whose Shot or Shot Type
+did not read is named by what the CSV says. What is particular to a clip goes beside it. Everything
+that holds nothing and asks only for a look (short handles, a long plate, a lens grid to deliver by
+hand, part of a grade not applied) is under **Worth a look**, folded when there is something to fix
+and open when there is not. One item is not a rule: a shot with reference clips and no plate (the
+check that would have caught turnover134's mirror ball typed SECA0001). What is fixed inside
+ProIngest and not in Resolve (In/Out edits, the delivery root, a run) is left out. Built from the results
 the Issues dock shows; nothing re-runs. The page is self-contained, light or dark with the
 system, and loads nothing from the network.
 
@@ -331,8 +339,8 @@ delivered EXRs** (user, 2026-10-07; no switch): the HD sequences and the stills'
 graded** (a still's EXR gets its clip's looks; a plate's has them already), with an HDRI's pre-render the one exception (PRD FR-9).
 
 The burn-ins copy Ben's frame, `burn-ins.png`, measured at 1920x1080: Open Sans 42 px, white, no
-shadow (bundled in `proingest/resources/fonts`). **Each sits on a black rectangle at 30% opacity,
-8 px past the text on every side** (user, 2026-10-05; `ffmpeg.BURN_IN_BOX`, `BURN_IN_PADDING`),
+shadow (bundled in `proingest/resources/fonts`). **Each sits on a black rectangle at 40% opacity,
+8 px past the text on every side** (user, 2026-10-05, darkened from 30% on 2026-11-30; `ffmpeg.BURN_IN_BOX`, `BURN_IN_PADDING`),
 the insets' labels too. The rectangle is as tall as the font's line, not the text's glyphs
 (drawtext `y_align=font`), so the three along the bottom match; that puts the text about 12 px
 lower inside it than the measured y.
@@ -344,7 +352,7 @@ lower inside it than the measured y.
 - **Bottom right**: `SHOT_elem` (`MELT0001_pl01`), then **` Take NN` when the CSV's `Take` is above 1**
   (`SECA0009_pl01_Take_02`; user, 2026-10-07; underscores, never a space, user 2026-10-13). Take 1 or a blank Take shows no take (`naming.take_label`).
 
-**Picture in picture on a plate** (`stringout.INSET_CORNERS`) (user, 2026-09-29): over each `pl` event, the shot's **cp top left** and **wit top right**, each 480x270 flush in its corner (Resolve's zoom 0.25 at X -720/+720, Y 405). The first cp and the first wit of the shot in EDL order, from their **delivered HD references**, each playing from its own cut In at the plate's first frame, and **gone** when it runs out or at the plate's Out, whichever is first. No cp or wit, or none delivered: no inset in that corner. The top centre name sits between them (x 499 to 1411 on turnover097). Each inset carries its own element (`cp01`, `wit01`) burned in bottom left inside it, Open Sans 32 px against the frame's 42 (user, 2026-09-29), and it goes when the inset does.
+**Picture in picture on a plate** (`stringout.INSET_CORNERS`) (user, 2026-09-29): over each `pl` event, the shot's **cp top left** and **wit top right**, each 480x270 flush in its corner (Resolve's zoom 0.25 at X -720/+720, Y 405), with a 2 px gray border drawn inside its edge (user, 2026-11-30; `ffmpeg.INSET_BORDER`). The first cp and the first wit of the shot in EDL order, from their **delivered HD references**, each playing from its own cut In at the plate's first frame, and **gone** when it runs out or at the plate's Out, whichever is first. No cp or wit, or none delivered: no inset in that corner. The top centre name sits between them (x 499 to 1411 on turnover097). Each inset carries its own element (`cp01`, `wit01`) burned in bottom left inside it, Open Sans 32 px against the frame's 42 (user, 2026-09-29), and it goes when the inset does.
 
 **A reference clip plays** (user, 2026-10-07): a chart, ball or size ref is a video on the timeline, so its event plays its cut at full speed, graded, from the source; it is still delivered as one EXR frame. **Any held frame plays for one second** (user, 2026-09-29): a frame hold (`M2` at 0) or any one frame cut, held for 24 frames whatever the EDL gives it (**except an HDRI, which keeps the EDL's length** and plays its pre-render, user 2026-10-07), so the stringout runs longer than the EDL by that much. Taken from the source, such a frame is **colored through its AMF** (input transform, CLF nodes, output transform) as Resolve shows it; a still's delivered EXR stays ungraded. An event with no known source is black for the same second.
 

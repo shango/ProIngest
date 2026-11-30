@@ -679,7 +679,7 @@ class TestTheBurnInBox:
     def test_every_burn_in_sits_on_a_faint_black_box_the_font_s_height(self) -> None:
         """30% opacity, a little padding (user, 2026-10-05); one height whatever the glyphs."""
         drawn = ffmpeg.drawtext_filter(Path("t.txt"), Path("f.ttf"), 42, "0", "0")
-        assert ":box=1:boxcolor=black@0.3:boxborderw=8" in drawn
+        assert ":box=1:boxcolor=black@0.4:boxborderw=8" in drawn
         assert ":y_align=font" in drawn
 
 

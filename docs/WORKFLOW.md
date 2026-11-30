@@ -1,6 +1,6 @@
 # Workflow
 
-Who does what, in order. Three entities: **Shooters**, **Ben** (color), **Tool**.
+Who does what, in order. Three entities: **Shooters**, **Ben** (color and edit: he runs Resolve and ProIngest, makes every export and fixes every issue, user 2026-11-30), **Tool**.
 
 This page is the one-line version, for checking that everyone means the same thing. The spec
 behind it is `COLOR_AND_FORMAT.md` section 1 and `PRD.md`.
@@ -130,7 +130,7 @@ writes is either a deliverable named from the spec or a report about one.
 | `greyBall` | `greyBall_01` | reference still | one 4k EXR, converted, never graded |
 | `sizeRef` | `sizeRef_01` | reference still | one 4k EXR, converted, never graded |
 | `BTS` | - | behind the scenes, phone stills | **nothing** (user, 2026-09-22) |
-| `lensgrid` | - | lens distortion chart | **nothing. Ben delivers it** (user, 2026-09-22) |
+| `lensgrid` | - | lens distortion chart | **nothing. Ben delivers it by hand** (user, 2026-09-22; 2026-11-30: "defunct I believe"). A clip typed `lensgrid` is passed over and said once under Worth a look (QC-090), not held |
 | `HDRI` | `pl01_HDRI_01` | HDRI, on the timeline as a frame hold with a pan | **its pre-render as an mp4**; the EXR is Ben's to deliver by hand (user, 2026-10-30); the stringout shows the pre-render (`xxxx_001.mp4` beside `xxxx_001.exr`, QC-083) (QC-080, user 2026-10-07) |
 | *anything else, or blank* | - | - | **nothing. The clip is ignored** |
 

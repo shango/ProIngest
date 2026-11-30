@@ -839,7 +839,7 @@ class MainWindow(QMainWindow):
         self.fixit_link = QLabel(f'<a href="#fixit" style="color: #4d8fd6;">{FIXIT_TEXT}</a>', bar)
         self.fixit_link.setObjectName("fixit_link")
         self.fixit_link.setEnabled(False)  # until a batch with rows is open (`update_state`)
-        self.fixit_link.setToolTip("What Ben needs to fix, as a page for the browser that can be sent on")
+        self.fixit_link.setToolTip("What to fix before this can be delivered, as a page for the browser")
         self.fixit_link.linkActivated.connect(lambda _link: self.open_fixit_report())
         layout.addWidget(self.fixit_link)
         layout.addStretch(1)

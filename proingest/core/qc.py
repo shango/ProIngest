@@ -733,9 +733,9 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
     if row.source_encoding is not None:
         try:
             color.resolve_encoding(row.source_encoding)
-            return []
         except color.ColorError as exc:
             return [QCResult("QC-047", "error" if blocking else "warning", "row", f"source encoding {exc}")]
+        return _rec709_still(row)
     if grade is not None and grade.input_transform:
         return [
             QCResult(
@@ -752,6 +752,32 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
         "color it is in"
     )
     return [QCResult("QC-046", "error" if blocking else "info", "row", said)]
+
+
+def _rec709_still(row: ShotRow) -> list[QCResult]:
+    """QC-047 on an aux still whose only color is a CSV Rec.709 name (review, 2026-11-25).
+
+    A plate keeps its code values and the name decides nothing but the label, but a still
+    is converted to ACEScg, and Resolve's names do not say which curve that is: `Rec.709
+    (Scene)` is the camera curve, not a display render. A mis-converted chart is the worst
+    failure the tool has, so it is held until the encoding is confirmed (OQ-110).
+    """
+    if not (
+        delivers_aux_still(row)
+        and row.source_encoding_origin == "CSV"
+        and color.view_undone(row.source_encoding or "") is not None
+    ):
+        return []
+    written = row.csv_input_color_space or row.source_encoding
+    return [
+        QCResult(
+            "QC-047",
+            "error",
+            "row",
+            f"the CSV's Input Color Space {written!r} is a Rec.709 name, and which curve it is "
+            "decides every value of an aux still converted to ACEScg; the tool does not guess it",
+        )
+    ]
 
 
 def identity_key(row: ShotRow) -> str | None:
@@ -994,7 +1020,9 @@ def check_clf(row: ShotRow) -> list[QCResult]:
     if not is_picture_row(row) or clf.has_grade(row) or clf.resolved_encoding(row) is None:
         return []
     if row.grade is None:
-        why = f"no AMF grades it, so it is read as {row.source_encoding}, the CSV's Input Color Space"
+        written = row.csv_input_color_space
+        said = f"{written!r}, " if written and written != row.source_encoding else ""
+        why = f"no AMF grades it, so the CSV's Input Color Space {said}is read as {row.source_encoding}"
     else:
         why = f"{row.grade.amf.name} carries no CLF and no CDL"
     return [QCResult("QC-009", "info", "row", f"{UNGRADED}: {why}")]
@@ -1021,26 +1049,38 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
         return [QCResult("QC-048", "info", "row", f"aux still rendered through {chain}")]
     if encoding is None:
         return [QCResult("QC-048", "info", "row", "no source encoding: nothing to render through")]
-    looks = row.grade.looks if row.grade is not None else ()
-    display = clf.shot_color(row).display
-    if not looks:
+    shot = clf.shot_color(row)
+    on_source = ", ".join(look.label for look in shot.looks if look.on_source)
+    first = f"{on_source} on its code values, then " if on_source else ""
+    if shot.passes_through():
+        kept = f"{on_source} on its code values" if on_source else "no transform"
         return [
             QCResult(
                 "QC-048",
                 "info",
                 "row",
-                f"no look: rendered through the input transform alone, {encoding} to {color.PLATE_SPACE}, "
-                f"then {display}",
+                f"{kept}: the source is already {shot.display} through {shot.view}, which it "
+                "goes out in, so the plate keeps the source's code values",
             )
         ]
-    names = ", ".join(look.label for look in looks)
+    names = ", ".join(look.label for look in shot.looks if not look.on_source)
+    if not names:
+        return [
+            QCResult(
+                "QC-048",
+                "info",
+                "row",
+                f"no look: rendered through {first}the input transform alone, {encoding} to "
+                f"{color.PLATE_SPACE}, then {shot.display}",
+            )
+        ]
     return [
         QCResult(
             "QC-048",
             "info",
             "row",
-            f"rendered through {encoding} to {color.ACES}, then {names}, then {color.PLATE_SPACE}, "
-            f"then {display}",
+            f"rendered through {first}{encoding} to {color.ACES}, then {names}, then {color.PLATE_SPACE}, "
+            f"then {shot.display}",
         )
     ]
 

@@ -38,16 +38,25 @@ def input_id(space: str) -> str:
     return next(line for line in str(listed).splitlines() if "_to_ACES" in line)
 
 
-def make_clf(path: Path, gain: float = 1.1) -> Path:
+ACES_DESCRIPTOR = "Academy Color Encoding Specification (ACES2065-1)"
+"""What every one of Resolve's CLFs says it takes in and gives back (turnover161)."""
+
+
+def make_clf(
+    path: Path, gain: float = 1.1, descriptor: str = ACES_DESCRIPTOR, output_descriptor: str | None = None
+) -> Path:
     """A CLF that takes ACES2065-1 in and gives it back, as Resolve's do: here a plain gain,
-    so a test can predict what it does to a pixel."""
+    so a test can predict what it does to a pixel. `descriptor` is what it says it takes in,
+    and gives back unless `output_descriptor` says otherwise; empty states nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    out = descriptor if output_descriptor is None else output_descriptor
+    said = (f" <InputDescriptor>{descriptor}</InputDescriptor>\n" if descriptor else "") + (
+        f" <OutputDescriptor>{out}</OutputDescriptor>\n" if out else ""
+    )
     path.write_text(
         f"""<?xml version='1.0' encoding='UTF-8'?>
 <ProcessList xmlns="urn:AMPAS:CLF:v3.0" id="urn:uuid:fixture" compCLFversion="3.0" name="LMT: {path.stem}">
- <InputDescriptor>Academy Color Encoding Specification (ACES2065-1)</InputDescriptor>
- <OutputDescriptor>Academy Color Encoding Specification (ACES2065-1)</OutputDescriptor>
- <Matrix inBitDepth="32f" outBitDepth="32f">
+{said} <Matrix inBitDepth="32f" outBitDepth="32f">
   <Array dim="3 3">{gain} 0 0
 0 {gain} 0
 0 0 {gain}

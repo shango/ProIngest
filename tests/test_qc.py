@@ -644,6 +644,26 @@ class TestSourceEncodingRule:
         assert ids(results) == ["QC-047"]
         assert results[0].severity == "error"
 
+    def test_a_rec709_aux_still_named_only_by_the_csv_is_held(self) -> None:
+        """Review, 2026-11-25: `Rec.709 (Scene)` is the camera curve, not a display render, and
+        a chart converted through the wrong one still looks like a chart (OQ-110)."""
+        chart = self.chart(source_encoding=color.csv_encoding("Rec.709 (Scene)"), grade=None)
+        chart.source_encoding_origin, chart.csv_input_color_space = "CSV", "Rec.709 (Scene)"
+        (held,) = qc.check_source_encoding(chart)
+        assert (held.rule_id, held.severity) == ("QC-047", "error")
+        assert "'Rec.709 (Scene)'" in held.message
+
+    def test_a_rec709_plate_named_only_by_the_csv_is_not(self) -> None:
+        plate = row(source_encoding=color.csv_encoding("Rec.709 (Scene)"), grade=None)
+        plate.source_encoding_origin = "CSV"
+        assert qc.check_source_encoding(plate) == []
+
+    def test_an_aux_still_its_amf_calls_a_display_render_is_not(self) -> None:
+        """Turnover144's chart: the AMF's inverse output transform says which curve."""
+        chart = self.chart(source_encoding=color.inverse_view(*color.DEFAULT_VIEW))
+        chart.source_encoding_origin = "AMF"
+        assert qc.check_source_encoding(chart) == []
+
     def test_a_bts_still_is_not_blocked(self) -> None:
         """It is copied byte for byte and never transformed."""
         bts = row(clip_name="MELT0001_pl01_BTS_01", source_encoding=None, grade=None)
@@ -681,6 +701,20 @@ class TestColorChain:
         assert "aux still" in message
         assert "never graded" in message
         assert "BMDFilm WideGamut Gen5" in message
+
+    def test_a_rec709_plate_with_no_amf_says_it_kept_its_code_values(self) -> None:
+        """It was 'rendered through the input transform alone', which no plate is (review)."""
+        plate = row(source_encoding=color.csv_encoding("Rec.709"), grade=None)
+        message = qc.check_color_chain(plate)[0].message
+        assert message.startswith("no transform: the source is already Gamma 2.2 Rec.709 - Display")
+        assert "keeps the source's code values" in message
+
+    def test_a_rec709_clf_is_named_on_the_code_values(self, tmp_path: Path) -> None:
+        graded = row(source_encoding=color.inverse_view(*color.DEFAULT_VIEW))
+        node = GradeLook("clf", str(tmp_path / "C1_1_ClipGraph_CorrectorNode_1.clf"), on_source=True)
+        graded.grade = replace(GRADED, looks=(node,))
+        message = qc.check_color_chain(graded)[0].message
+        assert message.startswith("C1_1_ClipGraph_CorrectorNode_1.clf on its code values: the source is")
 
     def test_a_row_with_neither_says_so(self) -> None:
         message = qc.check_color_chain(row(source_encoding=None))[0].message
@@ -1101,7 +1135,14 @@ class TestClfRule:
         plain = row(source_encoding="Apple Log", grade=None)
         results = qc.check_clf(plain)
         assert ids(results) == ["QC-009"]
-        assert "read as Apple Log, the CSV's Input Color Space" in results[0].message
+        assert "the CSV's Input Color Space is read as Apple Log" in results[0].message
+
+    def test_a_rec709_clip_quotes_what_the_csv_said(self) -> None:
+        """Not only the encoding it was read as, which the CSV never wrote (review)."""
+        plain = row(source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"), grade=None)
+        plain.csv_input_color_space = "Rec.709 Gamma 2.4"
+        (said,) = qc.check_clf(plain)
+        assert f"Input Color Space 'Rec.709 Gamma 2.4', is read as {plain.source_encoding}" in said.message
 
     def test_a_row_with_no_color_at_all_leaves_it_to_qc_046(self) -> None:
         assert qc.check_clf(row(source_encoding=None, grade=None)) == []

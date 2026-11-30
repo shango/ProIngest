@@ -29,8 +29,10 @@ too, but as a `.cube`: `view_lut` bakes it because ffmpeg is what applies it.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
+from xml.etree import ElementTree
 
 import numpy as np
 import numpy.typing as npt
@@ -126,6 +128,56 @@ def _inverse_parts(name: str) -> tuple[str, str] | None:
     return (display, view) if separator else None
 
 
+def view_undone(name: str) -> tuple[str, str] | None:
+    """The display and view an `inverse_view` encoding undoes, or None for a color space."""
+    return _inverse_parts(name)
+
+
+REC1886_VIEW = ("Rec.1886 Rec.709 - Display", DEFAULT_VIEW[1])
+"""What a Rec.709 clip graded for a gamma 2.4 (BT.1886) monitor is a render of: Resolve's
+`Rec.709 Gamma 2.4`. Its own display, so the EXR header names the transfer its pixels are
+in (review, 2026-11-25), not `DEFAULT_VIEW`'s gamma 2.2."""
+
+REC709_DISPLAYS = frozenset({DEFAULT_VIEW[0], REC1886_VIEW[0]})
+"""The displays a Rec.709 clip's code values are read as a render for (`csv_encoding`)."""
+
+_REC709_NAME = re.compile(r"(?:itu-r\s?)?(?:rec|bt)\.?\s?709(?!\w)", re.IGNORECASE)
+_NOT_A_RENDER = re.compile(r"\blin(?:ear)?\b|log|\bhlg\b|\bpq\b|2084|2100", re.IGNORECASE)
+_GAMMA_24 = re.compile(r"2\.4|1886")
+
+
+def is_rec709_name(name: str) -> bool:
+    """Whether a name, as a person or Resolve writes it, says Rec.709 display code values:
+    it starts `Rec.709`, `Rec709`, `BT.709` or `ITU-R BT.709`, and says neither linear, log
+    nor an HDR transfer (HLG, PQ, ST 2084, Rec.2100), any of which is another case."""
+    return _REC709_NAME.match(name.strip()) is not None and _NOT_A_RENDER.search(name) is None
+
+
+def csv_encoding(name: str) -> str:
+    """What the metadata CSV's `Input Color Space` is read as, for a clip no AMF grades.
+
+    The name as written, which is a color space the config knows (`Apple Log`), except a
+    **Rec.709 clip** (user, 2026-11-25: "a pl element ... already in Rec 709 ... no color
+    correction files ... just make an exr sequence that is our standard exr, but from the
+    Rec 709 files"). Resolve's names for it, `Rec.709 (Scene)` (INCA6010, 2026-10-12),
+    `Rec.709 Gamma 2.4` and the like, are not in the config. It is read as a display's view
+    undone: `REC1886_VIEW` for a name that says 2.4 or 1886, `DEFAULT_VIEW` otherwise, the
+    way turnover144's display referred chart came in. With no AMF the plate goes out through
+    that same view (`clf.shot_color`), so it keeps its code values. A name the config knows
+    is never reinterpreted, nor one `is_rec709_name` refuses.
+    """
+    if config().getColorSpace(" ".join(name.split())) is not None or not is_rec709_name(name):
+        return name
+    return inverse_view(*(REC1886_VIEW if _GAMMA_24.search(name) else DEFAULT_VIEW))
+
+
+def is_rec709_render(encoding: str) -> bool:
+    """Whether an encoding is a Rec.709 display's view undone: the code values a
+    Rec.709 CLF can be applied to (`clf_on_source`)."""
+    undone = _inverse_parts(encoding)
+    return undone is not None and undone[0] in REC709_DISPLAYS
+
+
 def resolve_encoding(name: str) -> str:
     """A color space name as the config's canonical one, aliases and casing included.
 
@@ -197,6 +249,44 @@ def cdl_transform(numbers: tuple[float, ...], working: str) -> ocio.GroupTransfo
 def clf_transform(path: Path) -> ocio.FileTransform:
     """One of the colorist's CLFs, as it is: ACES2065-1 in and out (Resolve's export)."""
     return ocio.FileTransform(src=str(path), interpolation=INTERPOLATION)
+
+
+_ACES_DESCRIPTOR = re.compile(r"aces\s?2065-1|academy color encoding specification\s*$", re.IGNORECASE)
+
+
+def clf_on_source(path: Path) -> bool:
+    """Whether a CLF is applied to the source's Rec.709 code values rather than in ACES2065-1.
+
+    Read from the ProcessList's `InputDescriptor` and `OutputDescriptor` (user, 2026-11-25:
+    a Rec.709 plate still comes with a CLF). Resolve's own say `Academy Color Encoding
+    Specification (ACES2065-1)`, and a CLF that states neither is taken to be one of those:
+    False. One that says Rec.709 (`is_rec709_name`) both ways is True. Anything else, an
+    ACEScct node or a Rec.709 in and ACES out, raises `ColorError`: the tool cannot place it
+    in the chain, and applying it in the wrong space is a wrong grade that looks like one.
+    """
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError) as exc:
+        raise ColorError(f"cannot be read: {exc}") from exc
+    said = {"InputDescriptor": "", "OutputDescriptor": ""}
+    for child in root:
+        local = child.tag.rpartition("}")[2]
+        if local in said:
+            said[local] = " ".join((child.text or "").split())
+    domains = {_descriptor_domain(text) for text in said.values() if text}
+    if not domains or domains == {"aces"}:
+        return False
+    if domains == {"rec709"}:
+        return True
+    shown = " and ".join(f"{key[:-10].lower()} {text!r}" for key, text in said.items() if text)
+    raise ColorError(f"states {shown}, which the tool cannot place in the chain")
+
+
+def _descriptor_domain(text: str) -> str | None:
+    """`aces` for ACES2065-1, `rec709` for Rec.709 code values, None for anything else."""
+    if re.search(r"acesc[ctg]", text, re.IGNORECASE) is None and _ACES_DESCRIPTOR.search(text):
+        return "aces"
+    return "rec709" if is_rec709_name(text) else None
 
 
 def processor(*transforms: ocio.Transform) -> ocio.CPUProcessor:

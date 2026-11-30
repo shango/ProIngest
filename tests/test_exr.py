@@ -127,6 +127,22 @@ class TestWrittenMetadata:
         with OpenEXR.File(str(path)) as handle:
             assert handle.header()[exr.SOURCE_ENCODING_ORIGIN_ATTRIBUTE] == "AMF"
 
+    def test_the_csv_s_own_words_are_named_beside_a_rec709_encoding(self, tmp_path: Path) -> None:
+        """Which of Resolve's Rec.709 names the clip had, lost in the encoding (review)."""
+        path = tmp_path / "frame.exr"
+        shot_color = clf.ShotColor(
+            source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"),
+            source_encoding_origin="CSV",
+            csv_input_color_space="Rec.709 Gamma 2.4",
+            display=color.REC1886_VIEW[0],
+            view=color.REC1886_VIEW[1],
+        )
+        exr.write_frame(path, image(), shot_color=shot_color, display_referred=True)
+        with OpenEXR.File(str(path)) as handle:
+            header = handle.header()
+            assert header[exr.CSV_INPUT_COLOR_SPACE_ATTRIBUTE] == "Rec.709 Gamma 2.4"
+            assert header[exr.COLORSPACE_ATTRIBUTE] == "Rec.1886 Rec.709 - Display"
+
     def test_an_origin_with_no_encoding_beside_it_is_not_written(self, tmp_path: Path) -> None:
         """A source for a name the header does not state would say nothing at all."""
         path = tmp_path / "frame.exr"

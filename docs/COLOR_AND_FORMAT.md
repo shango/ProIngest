@@ -8,6 +8,18 @@ converts each clip into ACES2065-1 through the AMF's input transform, applies th
 order, converts to linear ACEScg, and goes on through the AMF's own output transform, for the
 plates and the references alike. The plate is delivered graded and display referred (2026-11-06).**
 
+### 2026-11-25: a Rec.709 clip with no color files is delivered as it is
+
+**User, 2026-11-25: "There will be cases where a pl element is in Ben's timeline and it's already in Rec 709. There will be no color correction files to match. In those cases, just make an exr sequence that is our standard exr, but from the Rec 709 files."**
+
+- The clip has no AMF, so its encoding is the CSV's `Input Color Space` (below). Resolve's names for Rec.709 (`Rec.709 (Scene)`, `Rec.709 Gamma 2.4`, `Rec.709-A`) are not in the config, and the clip was QC-047, held. `color.csv_encoding` reads a name that starts `Rec.709` or `Rec709`, says neither linear nor log, and is not already a config name, as `color.DEFAULT_VIEW` undone: the encoding of a display referred render (`inverse_view`, turnover144's chart below).
+- A plate goes out through that same view, so the two cancel: `ShotColor.view_transforms` gives no transform at all when the source is the inverse of the plate's own view and there is no look. The EXR holds the source's code values exactly, with the standard name, DWAA, timecode and header.
+- A name that says 2.4 or 1886 (`Rec.709 Gamma 2.4`) is the Rec.1886 display undone (`color.REC1886_VIEW`), and with no AMF `clf.shot_color` sends a display referred source out in its own display, so the header names the transfer its code values are in. With an AMF its output transform decides, as in Resolve.
+- **An aux still in Rec.709 named only by the CSV is held (QC-047)** until its curve is confirmed: `Rec.709 (Scene)` is the camera curve, not a display render, and a chart converted through the wrong one still looks like a chart.
+- **A CLF is placed by its descriptors** (user, 2026-11-25: "there will still be a clf file with a pl that is rec709"; `color.clf_on_source`). ACES2065-1, or nothing stated, is applied in ACES2065-1 as every Resolve CLF so far is. Rec.709 in and out is applied to the source's own code values, before the input transform, and only on a Rec.709 source; with no other look the plate is the source through that CLF and nothing else. Anything else is QC-076.
+- An AMF that names no input transform leaves the CSV's `Input Color Space` standing, so a Rec.709 plate with an AMF and a CLF is not held by QC-046. The CSV's own words are kept on the row and in the EXR header (`proingest/csv_input_color_space`).
+- Assumed (OQ-110): a `Rec.709 Gamma 2.4` clip keeps its code values rather than being re-encoded for a Gamma 2.2 display, `Rec.709-A` reads as Gamma 2.2, and an AMF, when one grades the clip, still decides.
+
 ### 2026-11-06: a plate is display referred, through the AMF's output transform
 
 **Decided 2026-11-06 (user, confirmed with the camera department lead): delivered plates are

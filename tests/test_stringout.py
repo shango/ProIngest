@@ -498,6 +498,11 @@ class TestInsets:
         )
         assert "drawtext" in ffmpeg.inset_graph(["null"], [labelled], ["null"]).split("[p0]")[0]
 
+    def test_an_inset_has_a_border_under_its_label(self) -> None:
+        picture = ffmpeg.Inset(Path("/r.mp4"), 0, 5, 0, 0, stringout.INSET_SIZE, ("drawtext=x",))
+        source = ffmpeg.inset_graph(["null"], [picture], ["null"]).split("[p0]")[0]
+        assert f"flags=lanczos,{ffmpeg.INSET_BORDER},drawtext=x" in source
+
     def test_an_inset_is_drawn_and_then_gone(self, tmp_path: Path) -> None:
         """Rendered: red in the top left for the inset's frames, then the plate again."""
 

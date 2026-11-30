@@ -776,6 +776,7 @@ def _aux_plan(shot: _Shot) -> RowPlan:
                 shot_color=clf.ShotColor(
                     source_encoding=shot.color.source_encoding,
                     source_encoding_origin=shot.color.source_encoding_origin,
+                    csv_input_color_space=shot.color.csv_input_color_space,
                 ),
             )
         ]

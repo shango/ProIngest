@@ -300,7 +300,7 @@ class TestTheFixitReport:
         window.open_fixit_report()
         (page,) = window.opened_pages
         assert page.parent.name == "_reports" and page.name.startswith("fixit_report_")
-        assert "Fix in the folder" in page.read_text(encoding="utf-8")
+        assert "In the turnover folder" in page.read_text(encoding="utf-8")
 
     def test_with_no_delivery_root_it_asks_and_a_cancel_writes_nothing(self, window: DrivenWindow) -> None:
         window.set_batch(batch(fail(row()), delivery_root=None))

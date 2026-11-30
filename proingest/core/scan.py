@@ -149,6 +149,7 @@ def scan_turnover(
     # flow, so there is one moment at which the folder is in front of the tool.
     turnover.color_session_edl = edl_path
     turnover.qc.extend(_ignored_clips(meta.ignored))
+    turnover.qc.extend(_lens_grids(meta.by_hand))
 
     if not meta.rows:
         turnover.qc.append(
@@ -166,7 +167,7 @@ def scan_turnover(
     rows = [_build_row(entry, index, turnover_id, settings, cache) for entry in _fold_hdri_exrs(meta.rows)]
     grades = Grades.read(folder)
     turnover.qc.extend(grades.qc)
-    names = [*(entry.file_name for entry in meta.rows), *meta.ignored]
+    names = [*(entry.file_name for entry in meta.rows), *meta.ignored, *meta.by_hand]
     listed = {Path(name).stem.casefold() for name in names}
     turnover.qc.extend(_conform_all(rows, session, grades, settings.project_rate, listed))
     rows, by_hand = _hand_delivered(rows)
@@ -327,6 +328,22 @@ def _ignored_clips(ignored: list[str]) -> list[QCResult]:
     ]
 
 
+def _lens_grids(names: list[str]) -> list[QCResult]:
+    """QC-090: the clips typed as a lens grid, which are Ben's to deliver by hand. A warning so
+    the Fix-it report says it under "Worth a look", where he will see it."""
+    if not names:
+        return []
+    return [
+        QCResult(
+            "QC-090",
+            "warning",
+            "turnover",
+            f"{len(names)} lens grid {'clip' if len(names) == 1 else 'clips'} to deliver by hand: "
+            f"{', '.join(sorted(names))}",
+        )
+    ]
+
+
 def _build_row(
     entry: metacsv.MetaRow,
     index: media_module.DirectoryIndex,
@@ -364,7 +381,9 @@ def _build_row(
     row.scene = entry.scene
     if entry.input_color_space:
         # What an ungraded clip is read as; its AMF, when one grades it, says instead (QC-009).
-        row.source_encoding, row.source_encoding_origin = entry.input_color_space, "CSV"
+        row.source_encoding = color.csv_encoding(entry.input_color_space)
+        row.source_encoding_origin = "CSV"
+        row.csv_input_color_space = entry.input_color_space
     return row
 
 
@@ -1244,9 +1263,32 @@ class Grades:
             return
         row.grade, findings = _grade_of(match, self.folder)
         row.qc.extend(findings)
-        space = color.ACES if match.input_applied else amf.input_encoding_for(match)
-        row.source_encoding = space
-        row.source_encoding_origin = "AMF" if space else None
+        if match.input_applied or match.input_transform:
+            space = color.ACES if match.input_applied else amf.input_encoding_for(match)
+            row.source_encoding = space
+            row.source_encoding_origin = "AMF" if space else None
+        # An AMF that names no input transform leaves the CSV's Input Color Space standing,
+        # as a Rec.709 plate's does (user, 2026-11-25); with no CSV name either it is QC-046.
+        row.qc.extend(_on_source_findings(row, match))
+
+
+def _on_source_findings(row: ShotRow, found: amf.Amf) -> list[QCResult]:
+    """QC-076 for a CLF made for Rec.709 code values on a clip whose pixels are not those:
+    there is no place in its chain to apply it, and applying it in ACES2065-1 is a wrong
+    grade that still looks like one (review, 2026-11-25)."""
+    if row.grade is None or color.is_rec709_render(row.source_encoding or ""):
+        return []
+    return [
+        QCResult(
+            "QC-076",
+            "error",
+            "row",
+            f"{found.path.name}: {look.label} is made for Rec.709 code values, and the clip is in "
+            f"{row.source_encoding or 'no color space the tool knows'}",
+        )
+        for look in row.grade.looks
+        if look.on_source
+    ]
 
 
 def _grade_of(found: amf.Amf, folder: Path) -> tuple[Grade, list[QCResult]]:
@@ -1274,12 +1316,18 @@ def _grade_of(found: amf.Amf, folder: Path) -> tuple[Grade, list[QCResult]]:
                 looks.append(GradeLook("look", name))
         elif look.file:
             problem = _clf_problem(folder / look.file, look.md5)
+            on_source = False
+            if not problem:
+                try:
+                    on_source = color.clf_on_source(folder / look.file)
+                except color.ColorError as exc:
+                    problem = str(exc)
             if problem:
                 findings.append(
                     QCResult("QC-076", "error", "row", f"{found.path.name}: {look.file} {problem}")
                 )
             else:
-                looks.append(GradeLook("clf", str(folder / look.file)))
+                looks.append(GradeLook("clf", str(folder / look.file), on_source=on_source))
         elif look.cdl is not None:
             findings.append(_cdl_finding(found, look.cdl, looks, names_a_clf))
         else:

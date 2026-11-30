@@ -539,3 +539,7 @@ Treat it as a working session with the editor rather than a delivery.
   reference mp4 encodes: its `ffmpeg` leaves Activity Monitor at once and the row reads stopped,
   not failed. During a Run, `kill -9` one ProIngest worker: the others' `ffmpeg` processes end
   with them and the retried jobs land.
+- [ ] **The Fix-it report's folds (2026-11-30).** Open a Fix-it report with more than four clips under
+  one thing to fix (a turnover whose AMFs all name a camera ProIngest lacks will do) in Safari: the
+  clips are folded under "N clips. Show them" and open on a click, and "Worth a look" is folded
+  under the fixes. Both in light and dark mode.
