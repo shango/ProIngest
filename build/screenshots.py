@@ -7,7 +7,7 @@ demo batch is the synthetic `MELT` show the test fixtures already build, so no r
 code, shooter name or Drive path ends up in a document that gets emailed around.
 
 Usage:
-    python build/screenshots.py                 # into docs/guide/images
+    python build/screenshots.py                 # into docs/guide/img
     python build/screenshots.py --out <folder>
     python build/screenshots.py --list          # name what it would write, take nothing
 
@@ -57,7 +57,7 @@ from tests.fixtures.batches import (  # noqa: E402
 # breaks the tests first. Setting `QT_QPA_PLATFORM` after importing PySide6 is fine: Qt
 # reads it when the application is constructed, not when it is imported.
 
-OUT_DIR = REPO_ROOT / "docs" / "guide" / "images"
+OUT_DIR = REPO_ROOT / "docs" / "guide" / "img"
 
 RUN_SECONDS = 95.0
 """How long the run in the pictures is pretending to have been going."""

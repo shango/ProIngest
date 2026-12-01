@@ -18,7 +18,14 @@ dependencies = [
 # PyInstaller is a dev dependency rather than a build-only one because
 # `build/bundle.py` imports its hook helpers, and that module is linted,
 # type checked and covered by `tests/test_bundle.py` like any other.
-dev = ["pytest>=8.0", "pytest-xdist>=3.6", "ruff>=0.6", "mypy>=1.11", "pyinstaller>=6.11"]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.6",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pyinstaller>=6.11",
+    "python-docx>=1.1",
+]
 
 [project.scripts]
 proingest = "proingest.__main__:main"

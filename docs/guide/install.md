@@ -47,7 +47,7 @@ behave normally.
 
 ## First run
 
-![The window before a batch is open](images/empty-state.png)
+![The window before a batch is open](img/empty-state.png)
 
 The window opens empty, with **New batch or open one**. Nothing is configured and nothing needs
 to be: there are no credentials, no server and no paths to fill in before you start.

@@ -47,6 +47,7 @@ python build/fetch_ffmpeg.py --from ~/Downloads  # install ones downloaded by ha
 python build/build.py        # PyInstaller app; a dmg on macOS, a setup exe on Windows (docs/PACKAGING.md)
 python build/smoke_test.py dist/ProIngest/ProIngest   # drive a frozen build end to end
 python build/screenshots.py   # the user guide's pictures; the shipped set is taken on a Mac
+python build/guide_docx.py    # the user guide as one .docx, pictures embedded; after the screenshots
 ```
 
 ## Definition of done for a feature

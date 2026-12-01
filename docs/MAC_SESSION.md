@@ -313,10 +313,16 @@ Append to this as M5 and M6 are built.
       illustrated with a Linux font stack and Linux window furniture is a guide to a tool the
       editor does not have. Budget a slot for it late in the day, after the interface has been
       looked at and anything embarrassing has been fixed. **Commit what it writes**:
-      `docs/guide/images/` is empty in the repo on purpose, so the quickstart's images are
+      `docs/guide/img/` is empty in the repo on purpose, so the quickstart's images are
       broken until this is done and a Linux draft cannot be committed by accident. The
-      guide references nine of them by name and `tests/test_guide.py` fails if one is
-      renamed, so what is needed here is the files rather than any editing.
+      guide references eight of them by name and `tests/test_guide.py` fails if one is
+      renamed, so what is needed here is the files rather than any editing. The fixture
+      turnover behind the CSV View picture is made with ffmpeg, so put the bundled pair on
+      `PATH` first: `PATH="$PWD/proingest/resources/ffmpeg:$PATH" .venv/bin/python
+      build/screenshots.py`. **Then build the Word copy**, `python build/guide_docx.py`,
+      which embeds them, and commit `docs/guide/img/` and `docs/guide/ProIngest User
+      Guide.docx` together (user, 2026-12-01: "The docs should be a docx format with an img
+      folder").
 - [ ] **Read `docs/guide/` at the window** (M9.1, M9.2, M9.3) while doing the pass above. All
       three pages were written on Linux from the specs and the code, so what they cannot know is
       whether the quickstart's seven steps are the order a person actually works in and whether

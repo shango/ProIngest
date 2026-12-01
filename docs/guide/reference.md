@@ -5,7 +5,7 @@ Command key and R.
 
 ## The layout
 
-![The shot list](images/shot-list.png)
+![The shot list](img/shot-list.png)
 
 - **The toolbar** along the top.
 - **The batch bar** under it: the batch name, the delivery folder, the Frames and timecode
@@ -96,7 +96,7 @@ Every change saves itself. A new batch asks for a name on **⌘S** or when you c
 
 ## The metadata pane
 
-![The metadata pane](images/metadata-pane.png)
+![The metadata pane](img/metadata-pane.png)
 
 Everything known about the selected shot that has no column: codec, timecode, file sizes, color,
 the turnover and the file paths. Read only. **Copy** beside a path copies it, and **Copy all**
@@ -105,7 +105,7 @@ copies the whole pane. Select several shots and anything that differs between th
 
 ## The Issues tab
 
-![The Issues tab](images/issues-dock.png)
+![The Issues tab](img/issues-dock.png)
 
 Every problem found, with its shot, rule number, severity and message, and a fix where there is
 one. Double-click a line to select its shot. Rule numbers never change meaning; the full list is
@@ -120,7 +120,7 @@ fixed them, re-scan the turnover.
 
 ## The CSV View tab
 
-![The CSV View tab](images/csv-view.png)
+![The CSV View tab](img/csv-view.png)
 
 Every clip your metadata CSV lists or your EDL cuts, for the turnover selected in the list, with
 its shot, shot type, timeline position, AMF and CLF. A problem is in red or amber, in words
@@ -133,7 +133,7 @@ its shot, shot type, timeline position, AMF and CLF. A problem is in red or ambe
 
 ## The Log tab
 
-![The Log tab](images/log-tab.png)
+![The Log tab](img/log-tab.png)
 
 Everything ProIngest did, including every ffmpeg command in full. Filter it by level, by text, or
 to the selected shot. **⌘C** copies the selected lines.
@@ -148,7 +148,7 @@ Double-click a line to open its folder.
 
 ## The run
 
-![A run in progress](images/run-in-progress.png)
+![A run in progress](img/run-in-progress.png)
 
 **⌘R** asks for the delivery folder if there is none, then renders several files at once.
 
@@ -164,7 +164,7 @@ left alone, and **Re-scan** renders it again at the next version.
 
 ## Settings
 
-![The settings page](images/settings.png)
+![The settings page](img/settings.png)
 
 | section | what is in it |
 |---|---|

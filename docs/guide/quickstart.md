@@ -18,7 +18,7 @@ You also need a folder to deliver into.
 
 ## The seven steps
 
-![The window before a batch is open](images/empty-state.png)
+![The window before a batch is open](img/empty-state.png)
 
 **1. Add the turnover.** Press **New batch** and pick the turnover folder. The scan starts by
 itself and the shots appear as they are found. Add more turnovers with **Add Turnover**, or
@@ -26,7 +26,7 @@ drag their folders onto the window.
 
 **2. Read the list.**
 
-![The shot list](images/shot-list.png)
+![The shot list](img/shot-list.png)
 
 One row per shot, grouped by turnover. The dot is the shot's state: gray is ready, amber is a
 warning, red is held back. Hover a row to see why. The last line under each turnover is its
@@ -35,7 +35,7 @@ stringout. **⌘I** shows everything known about the selected shot.
 **3. See what needs fixing.** The **Issues** tab lists every problem. Double-click one to jump
 to its shot.
 
-![The Issues tab](images/issues-dock.png)
+![The Issues tab](img/issues-dock.png)
 
 Click **Fix-it report**, just above the tabs, for the same list in plain words: a page in your
 browser saying what to change in Resolve or in the folder, one item per cause.
@@ -43,7 +43,7 @@ browser saying what to change in Resolve or in the folder, one item per cause.
 **CSV View** shows every clip your CSV and EDL name, with its AMF and CLF. Anything missing is
 in red.
 
-![The CSV View tab](images/csv-view.png)
+![The CSV View tab](img/csv-view.png)
 
 **4. Fix it and re-scan.** Export the corrected file from Resolve into the turnover folder and
 press **Scan**. Your trims, skips and notes are kept.
@@ -58,7 +58,7 @@ amber until you do, and the batch remembers it.
 
 **7. Run.** Press **⌘R**.
 
-![A run in progress](images/run-in-progress.png)
+![A run in progress](img/run-in-progress.png)
 
 The bar above the list is the whole batch, each row fills its own bar, and the status bar shows
 the time left. **⌘.** stops; what has finished is kept. When it ends, a banner links to the
