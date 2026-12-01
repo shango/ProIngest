@@ -315,7 +315,7 @@ Append to this as M5 and M6 are built.
       looked at and anything embarrassing has been fixed. **Commit what it writes**:
       `docs/guide/images/` is empty in the repo on purpose, so the quickstart's images are
       broken until this is done and a Linux draft cannot be committed by accident. The
-      quickstart references seven of them by name and `tests/test_guide.py` fails if one is
+      guide references nine of them by name and `tests/test_guide.py` fails if one is
       renamed, so what is needed here is the files rather than any editing.
 - [ ] **Read `docs/guide/` at the window** (M9.1, M9.2, M9.3) while doing the pass above. All
       three pages were written on Linux from the specs and the code, so what they cannot know is

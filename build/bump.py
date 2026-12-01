@@ -23,7 +23,6 @@ PLACES: tuple[tuple[str, str, int], ...] = (
     ("build/build.py", "ProIngest-Setup-{v}.exe", 1),
     ("build/build.py", "ProIngest-{v}.dmg", 1),
     ("docs/guide/install.md", "ProIngest-{v}.dmg", 1),
-    ("docs/guide/install.md", "ProIngest-Setup-{v}.exe", 1),
     ("uv.lock", 'name = "proingest"\nversion = "{v}"', 1),
 )
 

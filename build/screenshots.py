@@ -24,6 +24,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -32,12 +33,14 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
-from proingest.core.models import Batch  # noqa: E402
+from proingest.core import scan  # noqa: E402
+from proingest.core.models import Batch, Turnover  # noqa: E402
 from proingest.core.planner import plan_batch  # noqa: E402
 from proingest.core.render import Progress  # noqa: E402
 from proingest.ui import app as ui_app  # noqa: E402
 from proingest.ui.main_window import BOTTOM_TABS, MainWindow  # noqa: E402
 from proingest.ui.runner import RunProgress  # noqa: E402
+from tests.fixtures import media as media_fixtures  # noqa: E402
 from tests.fixtures.batches import (  # noqa: E402
     batch,
     delivered,
@@ -58,6 +61,10 @@ OUT_DIR = REPO_ROOT / "docs" / "guide" / "images"
 
 RUN_SECONDS = 95.0
 """How long the run in the pictures is pretending to have been going."""
+
+SHOOTER = "janedoe"
+"""The shooter in the demo turnovers' folder names. The fixtures' own is a real shooter's,
+and a turnover heading is in most of the pictures."""
 
 WINDOW_SIZE = (1680, 900)
 """Wide enough for all fifteen columns without a horizontal scrollbar, which a picture
@@ -107,12 +114,39 @@ def demo_batch(work: Path) -> Batch:
     built = batch(
         *first,
         *second,
-        turnovers=[turnover("turnover001"), turnover("turnover002")],
+        turnovers=[demo_turnover("turnover001"), demo_turnover("turnover002")],
         name="melt_turnover_12",
         delivery_root=work / "delivery",
     )
     (work / "delivery").mkdir(parents=True, exist_ok=True)
     return ingested(built, work)
+
+
+def demo_turnover(turnover_id: str) -> Turnover:
+    return turnover(turnover_id, folder=Path(f"/source/{turnover_id}_11_23_26_{SHOOTER}"))
+
+
+def csv_view_batch(work: Path) -> Batch:
+    """A turnover scanned from real files, because the CSV View tab reads the folder.
+
+    Four clips, one with its AMF taken away, so the tab shows what it is for: a problem
+    in red, in words, beside clips that read clean.
+    """
+    folder = media_fixtures.make_turnover(work / f"turnover003_11_30_26_{SHOOTER}", shots=4, frames=4)
+    next(folder.glob("*MELT0003_pl01*.amf")).unlink()
+    settings = scan.ScanSettings(rules=media_fixtures.SMALL_RULES)
+    found, rows = scan.scan_turnover(folder, "turnover003", settings)
+    return Batch(name="melt_turnover_12", turnovers=[found], rows=rows)
+
+
+def wait_until(ready: Callable[[], bool], seconds: float = 30.0) -> None:
+    """Spin the event loop until a worker thread's answer has been drawn."""
+    deadline = time.monotonic() + seconds
+    while not ready():
+        if time.monotonic() > deadline:
+            raise SystemExit("gave up waiting for the window to draw")
+        QApplication.processEvents()
+        time.sleep(0.02)
 
 
 def log_some_lines() -> None:
@@ -179,9 +213,12 @@ PICTURES = (
     "log-tab",
     "run-in-progress",
     "settings",
+    "csv-view",
 )
 """What the guide references, by the name it references it by: one per surface in M9.3,
-plus the empty state M9.1's first run section needs. Named here rather than only inside
+plus the empty state M9.1's first run section needs. The Deliverables tab has none: the
+demo batch's records are stubs, and a picture of them would show what a real one does
+not. Named here rather than only inside
 `scenes` so that a picture that stops being taken fails loudly instead of leaving the
 guide with a broken image."""
 
@@ -219,6 +256,12 @@ def scenes(window: MainWindow, work: Path) -> Iterator[tuple[str, QWidget]]:
     dialog = window.settings_dialog()
     dialog.adjustSize()
     yield "settings", dialog
+
+    # Last, because it swaps the batch for one scanned from real files.
+    window.set_batch(csv_view_batch(work))
+    window.bottom_tabs.setCurrentIndex(BOTTOM_TABS.index("CSV View"))
+    wait_until(lambda: window.handover_view.table.topLevelItemCount() > 0)
+    yield "csv-view", window.handover_view
 
 
 def settle(application: QApplication, rounds: int = 5) -> None:
