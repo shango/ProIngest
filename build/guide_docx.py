@@ -47,7 +47,8 @@ FULL_WIDTH = Inches(6.5)
 """The text width of a US Letter page with Word's one inch margins."""
 
 PANEL_WIDTH = Inches(3.25)
-"""A tall, narrow picture (the metadata pane, Settings) at full width would fill two pages."""
+"""For a picture no wider than it is tall (the metadata pane, Settings), which at full
+width would fill a page. The window and the tabs are all wider than tall."""
 
 CODE_FONT = "Menlo"
 
@@ -86,7 +87,7 @@ def add_picture(document: DocumentType, target: str, alt: str) -> None:
     if not path.is_file():
         raise SystemExit(f"no picture at {path}: run build/screenshots.py first")
     width, height = png_size(path)
-    document.add_picture(str(path), width=FULL_WIDTH if width > 2 * height else PANEL_WIDTH)
+    document.add_picture(str(path), width=FULL_WIDTH if width > height else PANEL_WIDTH)
     caption = document.add_paragraph(alt, style="Caption")
     caption.paragraph_format.space_after = Pt(12)
 
