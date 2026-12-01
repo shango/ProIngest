@@ -162,8 +162,32 @@ class TestPlan:
             del lines[second + 1]
             edl.write_text("\n".join(lines) + "\n")
         assert segment.exr is not None and segment.exr.source == still
-        assert segment.exr.color.source_encoding == "ACEScg" and segment.exr.color.looks, "graded"
+        assert segment.exr.as_is, "display referred, as a graded still is since 2026-12-01"
         assert (segment.start, segment.freeze, segment.length) == (0, True, stringout.STILL_LENGTH)
+
+    def test_a_still_landed_in_acescg_is_given_its_clip_s_looks(self, batch: Batch, tmp_path: Path) -> None:
+        """Ungraded, or delivered before 2026-12-01: the header says ACEScg, so the stringout
+        applies the clip's chain from there."""
+        edl = batch.turnovers[0].edl_path
+        assert edl is not None
+        lines = edl.read_text().splitlines()
+        second = next(i for i, line in enumerate(lines) if line.startswith("002"))
+        reel = lines[second].split()[1]
+        lines.insert(second + 1, f"M2   {reel:<8} 000.0                00:00:00:00")
+        edl.write_text("\n".join(lines) + "\n")
+        row = batch.rows[1]
+        row.identity = naming.ShotIdentity("MELT0002", "colorChart", "01")
+        frame = next(item.path for item in row.deliverables if item.kind == "raw_dir" and item.res == "HD")
+        still = tmp_path / "MELT0002_colorChart_01_4k_v01.exr"
+        exr.write_frame(still, exr.read_pixels(sorted(frame.glob("*.exr"))[0]))
+        row.deliverables = [Deliverable("aux_still", still.name, still, 1, "4k", status="done")]
+        try:
+            segment = planned(batch).segments[1]
+        finally:
+            del lines[second + 1]
+            edl.write_text("\n".join(lines) + "\n")
+        assert segment.exr is not None and segment.exr.source == still and not segment.exr.as_is
+        assert segment.exr.color.source_encoding == "ACEScg" and segment.exr.color.looks
 
     def test_a_playing_reference_clip_is_not_cut_from_its_one_exr_frame(self, batch: Batch) -> None:
         row = batch.rows[1]

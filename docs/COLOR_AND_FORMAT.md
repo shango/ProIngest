@@ -6,7 +6,39 @@
 is the cut, and one AMF per EDL event with the CLFs it names, which is the color. The tool
 converts each clip into ACES2065-1 through the AMF's input transform, applies the AMF's looks in
 order, converts to linear ACEScg, and goes on through the AMF's own output transform, for the
-plates and the references alike. The plate is delivered graded and display referred (2026-11-06).**
+plates and the references alike. The plate is delivered graded and display referred (2026-11-06),
+and a graded picture is raised from gamma 2.2 to 2.35 after the output transform (2026-12-01).**
+
+### 2026-12-01: graded output is raised to gamma 2.35, and a graded still is delivered like a plate
+
+**User, 2026-12-01: everything Ben grades goes out "in sRGB with a gamma just .15 over 2.2", and
+on the reference stills, "If the stills have been graded, yes".** This builds the adjustment
+tested on 2026-11-12 and closes the 5/255 gap OQ-91 measured against Ben's Resolve export.
+
+- **The lift.** After the output transform, a graded clip's display code values are re-encoded
+  from gamma 2.2 to 2.35: `v ** (2.2 / 2.35)` (`color.gamma_lift`, an OCIO `ExponentTransform`).
+  Black and white stay where they are and every level between rises, mid gray by about 5/255.
+  `Test_Media/gamma_test/INCA3001_pl02_1090_gamma2p35.exr` is exactly this, and left 2.6/255
+  against Ben's export where plain 2.2 left 5/255.
+- **What is lifted** (`ShotColor.lifted`): a clip whose AMF names a CLF or a CDL (`graded`, the
+  rule QC-009 uses), seen through `Gamma 2.2 Rec.709 - Display`, whose transfer is the 2.2 the
+  lift starts from. That is the plates, the mp4 references, a graded still and the stringout's
+  pictures of them. **Not lifted:** an ungraded clip (no AMF, or an AMF with the Reference Gamut
+  Compress alone), a clip through any other display, and a source that keeps its code values
+  (`passes_through`, 2026-11-25).
+- **Always on**, no Settings switch (user, 2026-12-01).
+- **A graded reference still** carries its clip's whole color (`planner._aux_plan`) and is
+  rendered through `view_transforms` like a plate: graded, display referred, lifted, with the
+  plate's header. An ungraded still is unchanged: the input transform alone, linear ACEScg. This
+  supersedes "The one picture the grade is never applied to" below for a graded still.
+- **The header** says `proingest/gamma` = `2.35` on a lifted frame, and nothing on any other.
+- **The stringout** shows a landed still whose header names a display as it is, as it does a
+  plate. A still landed in ACEScg (ungraded, or delivered before this) still goes through its
+  clip's chain there.
+- **The mp4's transfer tag still says gamma 2.2** (`bt470m`): H.264 has no code for 2.35, and
+  the pixels are what is meant to match Ben's export.
+- **To confirm at the Mac** (MAC_SESSION): a graded plate against Ben's Resolve export of the same
+  frame, by eye and by the numbers.
 
 ### 2026-11-25: a Rec.709 clip with no color files is delivered as it is
 
@@ -707,6 +739,9 @@ float headroom. Values above 1.0 survive it.
 
 ### The one picture the grade is never applied to
 
+*Since 2026-12-01 this holds only for an ungraded still: a still Ben graded is delivered like a
+plate (user: "If the stills have been graded, yes"; the dated section at the top).*
+
 **An aux still is delivered ungraded.** The aux names are `colorChart`, `mirrorBall`, `greyBall`
 and `sizeRef`, and every one of them is a reference a comp matches lighting or color against. A
 creative grade applied to a color chart destroys the only thing the chart is delivered for, and
@@ -725,6 +760,8 @@ was done to it.
 - `proingest/colorspace` states the AMF's display on a plate, with `proingest/view` beside it,
   and `ACEScg` on a reference still. The stringout reads it to tell a plate from before
   2026-11-06, which says `ACEScg`.
+- `proingest/gamma` is `2.35` on a frame raised from the display's gamma 2.2 after the output
+  transform: a graded clip's, since 2026-12-01. Absent on every other frame.
 - `proingest/source_encoding` names the color space the source was read as: the config color
   space the clip's AMF input transform resolved to (2026-09-28), the leg the tool applied into
   ACES2065-1, on a plate as on an aux still. It is what the plate was made from, so the file can

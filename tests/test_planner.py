@@ -564,8 +564,9 @@ class TestShotColorOnJobs:
 
     A job is self contained, so the color rides on it. The one that matters here is
     the aux still: `colorChart`, `mirrorBall`, `greyBall` and `sizeRef` are the
-    references a comp matches lighting against, and a creative grade applied to a
-    color chart destroys the only thing the chart is delivered for.
+    references a comp matches lighting against. An ungraded one lands in linear ACEScg;
+    one Ben graded is delivered like a plate (user, 2026-12-01: "If the stills have been
+    graded, yes").
     """
 
     def ingest(self, batch: Batch, tmp_path: Path) -> None:
@@ -584,8 +585,18 @@ class TestShotColorOnJobs:
             assert job.shot_color.looks == GRADE.looks
             assert (job.shot_color.display, job.shot_color.view) == (GRADE.display, GRADE.view)
 
-    def test_an_aux_still_is_never_given_the_shot_s_grade(self, tmp_path: Path) -> None:
-        """It still gets the input transform, so it lands in ACEScg like every EXR."""
+    def test_a_graded_aux_still_carries_its_whole_color(self, tmp_path: Path) -> None:
+        aux = row("MELT0001_pl01_colorChart_01", source_encoding="ACEScc")
+        batch = Batch(name="b", rows=[aux], delivery_root=ROOT)
+        self.ingest(batch, tmp_path)
+        node = GradeLook("clf", "/turnover/MELT0001_pl01_1_ClipGraph_CorrectorNode_1.clf")
+        aux.grade = replace(GRADE, looks=(*GRADE.looks, node))
+        still = next(job for job in planner.plan_batch(batch) if job.kind == "aux_still")
+        assert still.shot_color == clf.shot_color(aux)
+        assert still.shot_color.lifted()
+
+    def test_an_ungraded_aux_still_carries_its_input_transform_alone(self, tmp_path: Path) -> None:
+        """The Reference Gamut Compress is no grade, so it lands in ACEScg as before."""
         aux = row("MELT0001_pl01_colorChart_01", source_encoding="ACEScc")
         batch = Batch(name="b", rows=[aux], delivery_root=ROOT)
         self.ingest(batch, tmp_path)

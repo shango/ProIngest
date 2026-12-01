@@ -158,7 +158,8 @@ Cancel = Callable[[], bool]
 class ExrView:
     """A delivered EXR, a sequence's folder or a still's file, and the chain it is seen
     through, ending in its clip's AMF output transform. Made into a picture at render time.
-    `as_is` is a display referred plate, which already ends there and goes through nothing."""
+    `as_is` is a display referred plate or graded still, which already ends there and goes
+    through nothing."""
 
     source: Path
     color: clf.ShotColor
@@ -562,13 +563,14 @@ def _exr(
     row: ShotRow, cut: InOut, event: clf.ConformEvent, referred: dict[Path, bool | None]
 ) -> ExrView | None:
     """The row's delivered EXR and the chain it is seen through: its HD sequence when that
-    holds the cut, which is graded already, or a reference clip's one frame, which takes its
-    clip's looks, when the event holds one frame. None without an output transform to see it
-    through, or for a reference clip that plays, which leaves the event to its source.
+    holds the cut, which is graded already, or a reference clip's one frame, when the event
+    holds one frame: graded already when its clip is, or given its clip's looks when it
+    landed in ACEScg. None without an output transform to see it through, or for a
+    reference clip that plays, which leaves the event to its source.
 
-    None too when the sequence's first frame will not open, so the event stands in from its
-    HD reference or source (QC-143) rather than failing the whole stringout. `referred`
-    caches that read per folder."""
+    None too when the sequence's first frame or the still will not open, so the event
+    stands in from its HD reference or source (QC-143) rather than failing the whole
+    stringout. `referred` caches that read per path."""
     shot = clf.shot_color(row)
     if row.skipped or row.identity is None or row.delivered_range is None or not (shot.display and shot.view):
         return None
@@ -580,26 +582,30 @@ def _exr(
         inside = held.in_frame <= cut.in_frame and cut.out_frame <= held.out_frame
         path = _landed(row, "raw_dir", "HD") if inside else None
         chain = clf.ShotColor(source_encoding=color.PLATE_SPACE, display=shot.display, view=shot.view)
-        if path is not None:
-            if path not in referred:
-                referred[path] = _display_referred(path)
-            if referred[path] is None:
-                return None
-            if referred[path]:
-                return ExrView(path, chain, as_is=True)
-    return ExrView(path, chain) if path is not None else None
+    if path is None:
+        return None
+    # A graded still is display referred since 2026-12-01, as a plate is since 2026-11-06:
+    # either is shown as it is, and one delivered before then in ACEScg goes through `chain`.
+    if path not in referred:
+        referred[path] = _display_referred(path)
+    shown_as_is = referred[path]
+    if shown_as_is is None:
+        return None
+    return ExrView(path, chain, as_is=shown_as_is)
 
 
-def _display_referred(folder: Path) -> bool | None:
-    """Whether a delivered sequence has its output transform in it, read off its first frame.
-    None when that frame will not open: truncated, or gone since the run."""
-    first = min(folder.glob("*.exr"), default=None)
+def _display_referred(delivered: Path) -> bool | None:
+    """Whether a delivered sequence, read off its first frame, or a still has its output
+    transform in it. None when that frame will not open: truncated, or gone since the run."""
+    first = delivered if delivered.suffix.lower() == ".exr" else min(delivered.glob("*.exr"), default=None)
     if first is None:
         return False
     try:
         return exr_module.is_display_referred(first)
     except (exr_module.ExrError, OSError) as exc:
-        log.warning("%s is not shown on the stringout: %s will not open (%s)", folder.name, first.name, exc)
+        log.warning(
+            "%s is not shown on the stringout: %s will not open (%s)", delivered.name, first.name, exc
+        )
         return None
 
 

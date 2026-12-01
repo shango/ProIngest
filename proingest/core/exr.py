@@ -75,6 +75,10 @@ tells it from one with the output transform already in it (`is_display_referred`
 VIEW_ATTRIBUTE = "proingest/view"
 """The view a display referred plate was rendered through, beside its display."""
 
+GAMMA_ATTRIBUTE = "proingest/gamma"
+"""`color.LIFTED_GAMMA` as text on a frame re-encoded for it after the display's own 2.2
+(`ShotColor.lifted`, user 2026-12-01). Absent on any other frame."""
+
 SOURCE_ENCODING_ATTRIBUTE = "proingest/source_encoding"
 """The log encoding the source was read as, and therefore the input transform applied."""
 
@@ -326,6 +330,8 @@ def _display_space(shot_color: clf.ShotColor) -> dict[str, Any]:
     header: dict[str, Any] = {COLORSPACE_ATTRIBUTE: display, VIEW_ATTRIBUTE: shot_color.view or ""}
     if "Rec.709" in display or "sRGB" in display:
         header["chromaticities"] = REC709_CHROMATICITIES
+    if shot_color.lifted():
+        header[GAMMA_ATTRIBUTE] = f"{color.LIFTED_GAMMA}"
     return header
 
 
@@ -351,7 +357,8 @@ def write_frame(
     `shot_color` is **recorded, never applied**: the pixels arrive already transformed
     and this states what was done to them. It is what `render.py` holds anyway, so the
     header cannot describe a chain other than the one the frame went through.
-    `display_referred` says the pixels went on through its output transform, as a plate's do.
+    `display_referred` says the pixels went on through its output transform, as a plate's
+    and a graded still's do.
 
     The file is not read back here. Every frame is opened again by QC-103 after the
     sequence lands, and doing it twice would double the IO for nothing.

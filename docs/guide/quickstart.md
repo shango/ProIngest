@@ -73,7 +73,7 @@ Under the delivery folder, one `<show>/<shot>/` folder per shot:
 | plates | 4K and HD EXR sequences, graded, frames numbered from 1001 |
 | references | 4K and HD H.264 mp4s, with the shot's audio |
 | audio | the wav, cut to the delivered range |
-| reference stills | one 4K EXR each for the color chart, gray ball, mirror ball and size reference, never graded |
+| reference stills | one 4K EXR each for the color chart, gray ball, mirror ball and size reference, graded like the plates if you graded them |
 
 And in `<show>/_reports/`: the **QC log** and the **shot tracker** spreadsheets, a **stringout**
 mp4 per turnover, and the Fix-it report when you make one.

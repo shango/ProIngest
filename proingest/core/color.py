@@ -339,6 +339,24 @@ def output_transform(display: str, view: str) -> ocio.DisplayViewTransform:
     return ocio.DisplayViewTransform(src=PLATE_SPACE, display=display, view=view)
 
 
+DISPLAY_GAMMA = 2.2
+"""The transfer of `DEFAULT_VIEW`'s display, the one every AMF so far names."""
+
+LIFTED_GAMMA = 2.35
+"""What a graded picture is re-encoded for after its output transform (user, 2026-12-01: "a
+gamma just .15 over 2.2"). Measured 2026-11-12: the plain 2.2 output sat 5/255 darker than
+Ben's Resolve export, and `Test_Media/gamma_test/INCA3001_pl02_1090_gamma2p35.exr`, the 2.2
+output raised to 2.2/2.35, closed that to 2.6/255."""
+
+
+def gamma_lift() -> ocio.ExponentTransform:
+    """Display code values for gamma `DISPLAY_GAMMA` re-encoded for `LIFTED_GAMMA`:
+    `v ** (2.2 / 2.35)`, which raises every level between black and white. Negative values
+    clamp to 0, OCIO's default for an exponent."""
+    power = DISPLAY_GAMMA / LIFTED_GAMMA
+    return ocio.ExponentTransform(value=[power, power, power, 1.0])
+
+
 HDRI_RENDER_ENCODING = "Linear Rec.709 (sRGB)"
 """What Ben renders an HDRI's timeline event in: sRGB Linear (user, 2026-10-07). The
 pre-render is not on the timeline, so no AMF or CSV row names it."""

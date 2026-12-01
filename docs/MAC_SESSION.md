@@ -44,6 +44,11 @@ Do not rent for any of these. Listed because the instinct to rent is usually wro
 What the review of 2026-09-23 changed, checked on the editor's Mac with the real folder. The old
 chunk 7 of `docs/TO_A_WORKING_BUILD.md`, in the order that wastes least.
 
+- [ ] **Gamma 2.35 on graded output (2026-12-01).** Run a turnover Ben graded, then open one
+      plate frame beside Ben's Resolve export of the same frame (as with `C2103`, OQ-91). The two
+      should now look the same brightness; measured on 2026-11-12 the lift leaves about 2.6/255.
+      Check a graded color chart too: it should come out graded, like the plate, and an ungraded
+      one should look as before (linear, dark in a viewer with no view transform).
 - [ ] **The version in view (2026-09-29, 0.5.17).** Open the app: the title bar reads `ProIngest 0.5.17`
       and so does the right end of the status bar, and the status bar one still reads it after a Scan
       and a Save. Say whether the title also shows in full screen (macOS hides the title bar there).

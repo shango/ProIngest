@@ -1040,7 +1040,8 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
     is about to happen, not about the batch as it was scanned.
     """
     encoding = clf.resolved_encoding(row)
-    if delivers_aux_still(row):
+    still = delivers_aux_still(row)
+    if still and not clf.has_grade(row):
         chain = (
             f"{encoding} to {color.PLATE_SPACE}, never graded"
             if encoding
@@ -1050,6 +1051,8 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
     if encoding is None:
         return [QCResult("QC-048", "info", "row", "no source encoding: nothing to render through")]
     shot = clf.shot_color(row)
+    rendered = "aux still rendered" if still else "rendered"
+    lift = f", then gamma {color.LIFTED_GAMMA}" if shot.lifted() else ""
     on_source = ", ".join(look.label for look in shot.looks if look.on_source)
     first = f"{on_source} on its code values, then " if on_source else ""
     if shot.passes_through():
@@ -1070,8 +1073,8 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
                 "QC-048",
                 "info",
                 "row",
-                f"no look: rendered through {first}the input transform alone, {encoding} to "
-                f"{color.PLATE_SPACE}, then {shot.display}",
+                f"no look: {rendered} through {first}the input transform alone, {encoding} to "
+                f"{color.PLATE_SPACE}, then {shot.display}{lift}",
             )
         ]
     return [
@@ -1079,8 +1082,8 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
             "QC-048",
             "info",
             "row",
-            f"rendered through {first}{encoding} to {color.ACES}, then {names}, then {color.PLATE_SPACE}, "
-            f"then {shot.display}",
+            f"{rendered} through {first}{encoding} to {color.ACES}, then {names}, then {color.PLATE_SPACE}, "
+            f"then {shot.display}{lift}",
         )
     ]
 

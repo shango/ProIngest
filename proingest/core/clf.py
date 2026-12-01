@@ -188,19 +188,35 @@ class ShotColor:
             and all(look.on_source for look in self.looks)
         )
 
+    @property
+    def graded(self) -> bool:
+        """Whether the colorist left this clip a grade: the rule `Grade.graded` reads."""
+        return any(look.kind in ("clf", "cdl") for look in self.looks)
+
+    def lifted(self) -> bool:
+        """Whether the output goes on from gamma 2.2 to `color.LIFTED_GAMMA` (user, 2026-12-01).
+
+        Only a graded clip, since the lift matches Ben's Resolve export of a grade. Only
+        through `color.DEFAULT_VIEW`'s display, whose transfer is the 2.2 the lift starts from.
+        Never a source that `passes_through`, whose code values are kept exactly.
+        """
+        return self.graded and self.display == color.DEFAULT_VIEW[0] and not self.passes_through()
+
     def view_transforms(self) -> list[ocio.Transform]:
         """The scene linear chain, then the AMF's output transform: a plate and a reference.
 
         Everything up to linear ACEScg is shared with `plate_transforms`, which is why
         this is that chain plus one leg rather than a chain of its own. A source that
         `passes_through` gets its Rec.709 CLFs alone, or no transform at all: its code
-        values exactly, in half the time of the round trip.
+        values exactly, in half the time of the round trip. A graded clip ends with
+        `color.gamma_lift` (`lifted`).
         """
         if self.display is None or self.view is None:
             raise ClfError("no output transform: the clip's AMF names none the config has (QC-079)")
         if self.passes_through():
             return self._source_legs()
-        return [*self.plate_transforms(), color.output_transform(self.display, self.view)]
+        chain = [*self.plate_transforms(), color.output_transform(self.display, self.view)]
+        return [*chain, color.gamma_lift()] if self.lifted() else chain
 
     def _source_legs(self) -> list[ocio.Transform]:
         """The CLFs made for Rec.709 code values, which only a Rec.709 source has."""

@@ -684,7 +684,7 @@ class TestColorChain:
         assert results[0].message == (
             "rendered through CanonLog3 CinemaGamut D55 to ACES2065-1, then ACES 1.3 Reference Gamut "
             "Compression, C4261_1_ClipGraph_CorrectorNode_1.clf, then ACEScg, then "
-            f"{color.DEFAULT_VIEW[0]}"
+            f"{color.DEFAULT_VIEW[0]}, then gamma 2.35"
         )
 
     def test_a_row_with_no_look_names_the_input_transform(self) -> None:
@@ -694,13 +694,22 @@ class TestColorChain:
         assert "no look" in message
         assert "CanonLog3 CinemaGamut D55 to ACEScg" in message
 
-    def test_an_aux_still_says_it_is_never_graded(self) -> None:
+    def test_an_ungraded_aux_still_says_it_is_never_graded(self) -> None:
+        chart = row(clip_name="MELT0001_pl01_colorChart_01", source_encoding="BMDFilm WideGamut Gen5")
+        chart.grade = replace(GRADED, looks=(GradeLook("look", "ACES 1.3 Reference Gamut Compression"),))
+        message = qc.check_color_chain(chart)[0].message
+        assert message == "aux still rendered through BMDFilm WideGamut Gen5 to ACEScg, never graded"
+
+    def test_a_graded_aux_still_names_its_grade_and_the_lift(self) -> None:
+        """Delivered like a plate since 2026-12-01 (user: "If the stills have been graded, yes")."""
         chart = row(clip_name="MELT0001_pl01_colorChart_01", source_encoding="BMDFilm WideGamut Gen5")
         chart.grade = GRADED
         message = qc.check_color_chain(chart)[0].message
-        assert "aux still" in message
-        assert "never graded" in message
-        assert "BMDFilm WideGamut Gen5" in message
+        assert message == (
+            "aux still rendered through BMDFilm WideGamut Gen5 to ACES2065-1, then "
+            f"C4261_1_ClipGraph_CorrectorNode_1.clf, then ACEScg, then {color.DEFAULT_VIEW[0]}, "
+            "then gamma 2.35"
+        )
 
     def test_a_rec709_plate_with_no_amf_says_it_kept_its_code_values(self) -> None:
         """It was 'rendered through the input transform alone', which no plate is (review)."""

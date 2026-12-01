@@ -176,6 +176,21 @@ class TestRawSequence:
         assert header[exr.COLORSPACE_ATTRIBUTE] == color_fixtures.DISPLAY
         assert header[exr.VIEW_ATTRIBUTE] == color_fixtures.VIEW
         assert exr.is_display_referred(job.frame_path(1001))
+        assert exr.GAMMA_ATTRIBUTE not in header, "ungraded, so not lifted"
+
+    def test_a_graded_plate_through_gamma_2_2_says_it_was_lifted(self, tmp_path: Path) -> None:
+        """User, 2026-12-01: graded output goes on from gamma 2.2 to 2.35, and the header says so."""
+        graded = clf.ShotColor(
+            source_encoding=color_fixtures.SOURCE_ENCODING,
+            looks=(GradeLook("clf", str(color_fixtures.make_clf(tmp_path / "node.clf"))),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        job = raw_job(tmp_path, count=1, shot_color=graded)
+        render.render_job(job)
+        with OpenEXR.File(str(job.frame_path(1001))) as handle:
+            header = dict(handle.header())
+        assert header[exr.GAMMA_ATTRIBUTE] == "2.35"
 
 
 class TestPlateBranch:
@@ -429,19 +444,43 @@ class TestAuxStill:
         assert deliverable.checksum == render.file_digest(job.destination)
         assert exr.start_timecode_frames(job.destination, 24.0) == 1001
 
-    def test_a_still_stays_linear_acescg_when_a_plate_does_not(self, tmp_path: Path) -> None:
-        """OQ-91: only the plates moved to display referred on 2026-11-06."""
+    def still_job(self, tmp_path: Path, shot_color: clf.ShotColor) -> DeliverableJob:
         fixture = fixtures.make_exr_sequence(tmp_path / "src", count=1, first=1001)
-        job = sequence_job(
+        return sequence_job(
             fixture.path_for(1001),
             tmp_path / "out" / "MELT0001_pl01_colorChart_01_4k_v01.exr",
             1001,
             1001,
             kind="aux_still",
+            shot_color=shot_color,
         )
+
+    def test_an_ungraded_still_stays_linear_acescg_when_a_plate_does_not(self, tmp_path: Path) -> None:
+        """OQ-91: only the plates moved to display referred on 2026-11-06, and a graded
+        still on 2026-12-01."""
+        job = self.still_job(tmp_path, color_fixtures.UNGRADED)
         render.render_job(job)
         assert exr.read_header(job.destination).colorspace == color.PLATE_SPACE
         assert not exr.is_display_referred(job.destination)
+
+    def test_a_graded_still_is_delivered_like_a_plate(self, tmp_path: Path) -> None:
+        """User, 2026-12-01: "If the stills have been graded, yes": graded, through the AMF's
+        display, and raised to gamma 2.35."""
+        graded = clf.ShotColor(
+            source_encoding=color_fixtures.SOURCE_ENCODING,
+            looks=(GradeLook("clf", str(color_fixtures.make_clf(tmp_path / "node.clf", gain=1.6))),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        job = self.still_job(tmp_path, graded)
+        render.render_job(job)
+        with OpenEXR.File(str(job.destination)) as handle:
+            header = dict(handle.header())
+        assert header[exr.COLORSPACE_ATTRIBUTE] == color.DEFAULT_VIEW[0]
+        assert header[exr.GAMMA_ATTRIBUTE] == "2.35"
+        source = exr.read_pixels(job.source)[..., :3].astype(np.float32).copy()
+        color.apply(source, color.processor(*graded.view_transforms()))
+        assert np.allclose(exr.read_pixels(job.destination)[..., :3], source, atol=0.002)
 
     def test_one_whose_clip_named_no_encoding_is_refused_rather_than_converted(self, tmp_path: Path) -> None:
         """QC-046's claim, end to end: the deliverable is blocked rather than approximated.

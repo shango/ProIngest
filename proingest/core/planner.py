@@ -753,8 +753,21 @@ def _aux_plan(shot: _Shot) -> RowPlan:
     Only the clip's In frame is used, which is what QC-055 reports when the clip holds
     more than one. That is now the normal case rather than an oddity: in the real sample
     a reference still is one timeline frame inside a 49-frame file.
+
+    A graded still carries its whole color and is delivered like a plate, graded and display
+    referred (user, 2026-12-01: "If the stills have been graded, yes"). An ungraded one
+    carries its input transform alone and stays linear ACEScg.
     """
     first = shot.current.in_frame
+    still_color = (
+        shot.color
+        if shot.color.graded
+        else clf.ShotColor(
+            source_encoding=shot.color.source_encoding,
+            source_encoding_origin=shot.color.source_encoding_origin,
+            csv_input_color_space=shot.color.csv_input_color_space,
+        )
+    )
     return RowPlan(
         jobs=[
             DeliverableJob(
@@ -773,11 +786,7 @@ def _aux_plan(shot: _Shot) -> RowPlan:
                 source_color_space=shot.media.color_space,
                 source_color_range=shot.media.color_range,
                 source_start_frame=shot.media.start_frame,
-                shot_color=clf.ShotColor(
-                    source_encoding=shot.color.source_encoding,
-                    source_encoding_origin=shot.color.source_encoding_origin,
-                    csv_input_color_space=shot.color.csv_input_color_space,
-                ),
+                shot_color=still_color,
             )
         ]
     )

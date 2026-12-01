@@ -10,6 +10,7 @@ tests ask what a written CLF actually does to a pixel rather than what it is cal
 from __future__ import annotations
 
 import pickle
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -416,6 +417,45 @@ class TestShotColor:
         (output,) = view[len(plate) :]
         assert isinstance(output, ocio.DisplayViewTransform)
         assert (output.getDisplay(), output.getView()) == (color_fixtures.DISPLAY, color_fixtures.VIEW)
+
+    def test_a_graded_view_branch_ends_raised_from_gamma_2_2_to_2_35(self, tmp_path: Path) -> None:
+        """User, 2026-12-01: Ben's grades go out "a gamma just .15 over 2.2"."""
+        graded = clf.ShotColor(
+            source_encoding="ACEScct",
+            looks=(doubled(tmp_path),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert graded.lifted()
+        *chain, lift = graded.view_transforms()
+        assert isinstance(chain[-1], ocio.DisplayViewTransform)
+        assert isinstance(lift, ocio.ExponentTransform)
+        pixels = np.array([[[0.3, ACESCCT_MID_GREY, 0.55]]], dtype=np.float32)
+        at_2_2 = pixels.copy()
+        color.apply(at_2_2, color.processor(*chain))
+        color.apply(pixels, color.processor(*chain, lift))
+        assert np.allclose(pixels, at_2_2 ** (2.2 / 2.35), atol=1e-4)
+        assert np.all(pixels > at_2_2)
+
+    def test_only_a_graded_clip_through_gamma_2_2_is_lifted(self, tmp_path: Path) -> None:
+        """Ungraded (the Reference Gamut Compress alone is no grade), another display, and a
+        source kept to its code values all end at the output transform as before."""
+        ungraded = clf.ShotColor(
+            source_encoding="ACEScct",
+            looks=(GAMUT_COMPRESS,),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        other_display = replace(ungraded, looks=(doubled(tmp_path),), display=color.REC1886_VIEW[0])
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", descriptor="Rec.709")
+        kept = replace(
+            ungraded,
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(GradeLook("clf", str(clf_path), on_source=True),),
+        )
+        for shot_color in (ungraded, other_display, kept):
+            assert not shot_color.lifted()
+            assert not any(isinstance(leg, ocio.ExponentTransform) for leg in shot_color.view_transforms())
 
     def test_a_source_made_for_the_view_passes_through_untouched(self) -> None:
         """A Rec.709 clip with no color files (user, 2026-11-25) is the view undone, so the

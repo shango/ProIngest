@@ -292,11 +292,16 @@ class _PlateBranch:
         return np.concatenate((rgb, alpha), axis=-1)
 
 
+def _display_referred(job: DeliverableJob) -> bool:
+    """Whether the job's EXR ends at the AMF's display: a plate (user, 2026-11-06) and a
+    graded reference still (user, 2026-12-01). An ungraded still stays linear ACEScg."""
+    return job.kind == "raw_dir" or (job.kind == "aux_still" and job.shot_color.graded)
+
+
 def _plate_branch(job: DeliverableJob) -> _PlateBranch:
-    """Resolve the job's color: compose the chain and build the processor. A plate ends at
-    the AMF's display (user, 2026-11-06), a reference still in linear ACEScg."""
+    """Resolve the job's color: compose the chain and build the processor."""
     shot_color = job.shot_color
-    chain = shot_color.view_transforms() if job.kind == "raw_dir" else shot_color.plate_transforms()
+    chain = shot_color.view_transforms() if _display_referred(job) else shot_color.plate_transforms()
     return _PlateBranch(cpu=color.processor(*chain))
 
 
@@ -373,7 +378,7 @@ def _write_frame(
         timecode_frames=job.timecode_for(output_frame),
         fps=job.rate.as_float() if job.rate else 24.0,
         shot_color=job.shot_color,
-        display_referred=job.kind == "raw_dir",
+        display_referred=_display_referred(job),
     )
 
 
