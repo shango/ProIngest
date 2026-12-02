@@ -70,6 +70,13 @@ def test_split_page_keeps_headings_out_of_code_blocks() -> None:
     assert "# not a heading" in passages[0].text
 
 
+def test_no_fix_note_is_cut() -> None:
+    """Ask's test set found QC-100's note cut before its full disk row (2026-12-02)."""
+    longest = max(len(p.text) for p in knowledge.load_pages(knowledge.NOTES))
+    assert longest <= knowledge.NOTE_LIMIT
+    assert "No space left on device" in knowledge.fix_notes("QC-100")
+
+
 def test_a_long_passage_is_cut_with_a_note() -> None:
     passage = knowledge.Passage("x.md", "H", "word " * 1000)
     assert passage.render(limit=100).endswith("(cut short)")

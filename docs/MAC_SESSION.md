@@ -588,3 +588,10 @@ Treat it as a working session with the editor rather than a delivery.
   Ask: Remove Model takes the tab away and the folder from `~/Library/Application Support/
   ProIngest/Models`; Install Model... with a `.proingest-model` shows the strip, the GB count,
   and Cancel works. Note how the cards and the panel look, light and dark.
+- [ ] **Ask's test set on the real model (2026-12-02, `build/ask_eval.py`, task 8.3 and 8.4).**
+  With the `ask` extra and the model installed, run
+  `python build/ask_eval.py --model <model folder> --out ~/ask-eval`, which asks nine cases twice
+  (thinking off and on) and prints a pass or the problems for each, with the seconds it took.
+  Copy the JSON files into `tests/ask_recordings/` and commit them, so CI replays them; record the
+  pass counts and times in ASSISTANT_PLAN section 8 and choose the default for Think before
+  answering (V10).

@@ -40,6 +40,11 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   with Install Model and Remove Model, the first-launch install with its strip; UI_SPEC 6.5.
   All on Linux with a scripted model (OQ-116). **Next: phase 6 (packaging, CI-Mac) and the rest
   of phase 9's docs; phase 0 and the real model wait for a Mac.**
+- **2026-12-02, phase 8's Linux half**: `build/ask_eval.py` (nine cases, the scoring, the Mac
+  run that records turns) and `tests/test_ask_eval.py` (cases held to their notes, the scoring
+  checked, recordings in `tests/ask_recordings/` replayed). It found QC-100's fix note cut short
+  before its full-disk row; fix notes now have their own limit (`knowledge.NOTE_LIMIT`). 7.2, the
+  real model file, is being made on the dev machine in `~/ProIngest-model`.
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -246,18 +251,22 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
 
 ## Phase 8. The test set (Linux for the scoring, Mac for the model)
 
-- [ ] 8.1 **Cases**: turnovers 161, 167, 182; the two saved logs; fixture failed runs, one per
-  QC-100 cause; each with the expected cause, fix, action and forbidden actions.
-- [ ] 8.2 **Scoring** in `tests/`: runs a case through the loop with recorded model turns and
+- [~] 8.1 **Cases**: turnovers 161, 167, 182; the two saved logs; fixture failed runs, one per
+  QC-100 cause; each with the expected cause, fix, action and forbidden actions. *Nine fixture
+  cases in `build/ask_eval.py` (five QC-100 causes, QC-111, QC-062, QC-142, QC-150), each held to
+  its fix note by a test. The private turnovers and logs are not cases yet: their answers must stay
+  off the repo (OQ-117).*
+- [x] 8.2 **Scoring** in `tests/`: runs a case through the loop with recorded model turns and
   scores it; CI runs the recorded turns.
-- [ ] 8.3 **`build/ask_eval.py`**: runs the cases against the real model on the Mac, thinking off
-  and on, writes the scores and the turns (which become 8.2's recordings).
+- [~] 8.3 **`build/ask_eval.py`**: runs the cases against the real model on the Mac, thinking off
+  and on, writes the scores and the turns (which become 8.2's recordings). *Written; unrun until
+  a Mac (MAC_SESSION).*
 - [ ] 8.4 Run it; choose the default thinking setting; record results in the plan (V10).
 
 ## Phase 9. Docs (with the work, not after)
 
 - [x] 9.1 CLAUDE.md: the Mac-only exception; `core/assistant/`; the model process.
-- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-116 so far.
+- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-117 so far.
 - [ ] 9.3 `docs/PACKAGING.md`: the pkg, the model file, mlx in the bundle, the wheel target, size.
 - [x] 9.4 `docs/UI_SPEC.md`: the Ask tab, cards, Ask about this, the failed-run opening, Settings.
 - [ ] 9.5 `docs/ARCHITECTURE.md`: the model process and the loop.

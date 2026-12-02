@@ -41,6 +41,10 @@ record decisions and history Ben has no use for."""
 PASSAGE_LIMIT = 1800
 """Characters of one passage given to the model; the rest is cut with a note."""
 
+NOTE_LIMIT = 4000
+"""The same for a fix note, which is never cut: the notes are what Ask is told to rely on,
+and QC-100's table of causes runs past `PASSAGE_LIMIT` (a test holds every note under this)."""
+
 
 @dataclass(frozen=True)
 class Passage:
@@ -128,7 +132,7 @@ def fix_notes(rule_id: str, root: Path = DOCS_DIR) -> str:
     found = [p for p in load_pages(NOTES, root) if key in p.keys]
     if not found:
         return f"No fix note for {rule_id}. Try docs() with words from the message instead."
-    return "\n\n".join(p.render() for p in found)
+    return "\n\n".join(p.render(NOTE_LIMIT) for p in found)
 
 
 _WORD = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
@@ -228,7 +232,7 @@ def search_docs(query: str, root: Path = DOCS_DIR) -> str:
     found = docs_index(root).search(query)
     if not found:
         return "Nothing in ProIngest's docs matches. Try other words."
-    return "\n\n".join(p.render() for p in found)
+    return "\n\n".join(p.render(NOTE_LIMIT) for p in found)
 
 
 def search_text(passages: Iterable[Passage], query: str, limit: int = 3) -> list[Passage]:

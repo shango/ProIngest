@@ -110,9 +110,13 @@ def _headline(causes: dict[str, Cause], failed_files: int, reports_written: bool
     return text[0].upper() + text[1:] + "."
 
 
+OPENING_START = "ProIngest's run has just finished"
+"""How an opening begins, so a reader of the conversation can tell it from Ben's question."""
+
+
 def opening(summary: Summary, findings: Sequence[str] = ()) -> str:
     """The first message, from the app: the facts, then what Ask is to do with them."""
-    lines = ["ProIngest's run has just finished, and something went wrong.", f"In short: {summary.headline}"]
+    lines = [f"{OPENING_START}, and something went wrong.", f"In short: {summary.headline}"]
     if summary.refused is not None:
         lines.append(f"ProIngest's message: {summary.refused.rule_id} {summary.refused.message}")
     for cause in summary.causes:
