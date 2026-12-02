@@ -49,6 +49,15 @@ chunk 7 of `docs/TO_A_WORKING_BUILD.md`, in the order that wastes least.
       should now look the same brightness; measured on 2026-11-12 the lift leaves about 2.6/255.
       Check a graded color chart too: it should come out graded, like the plate, and an ungraded
       one should look as before (linear, dark in a viewer with no view transform).
+- [ ] **The Resolve steps in `docs/RESOLVE_FIXES.md` (2026-12-02), in Ben's Resolve.** Note his
+      Resolve version. Then the five marked "not verified": (1) R5, what Project Settings, Color
+      Management calls the camera menu ("ACES Input Device Transform" or "ACES Input Transform")
+      and the Media Pool right-click item that sets it for one clip; (2) R1, which Metadata Groups
+      entry holds Shot and Shot Type; (3) R8, the Deliver settings that give an HDRI pre-render in
+      sRGB Linear, ungraded; (4) QC-079, the ACES Output Device Transform item that writes
+      `Rec709-D65_100nit_in_Rec709-D65_Gamma2pt2`; (5) QC-082, what makes an AMF export carry a
+      CDL instead of a CLF. Also confirm **Timelines > Export > AMF > Dailies Request** writes the
+      CLFs beside the AMFs, which the manual does not say.
 - [ ] **The version in view (2026-09-29, 0.5.17).** Open the app: the title bar reads `ProIngest 0.5.17`
       and so does the right end of the status bar, and the status bar one still reads it after a Scan
       and a Save. Say whether the title also shows in full screen (macOS hides the title bar there).
