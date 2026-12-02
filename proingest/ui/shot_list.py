@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from proingest.core.frames import ParsedInput
 from proingest.core.models import ShotRow, Turnover
+from proingest.ui.issues import ASK_ABOUT_THIS
 from proingest.ui.shot_model import (
     COLUMNS,
     DOT_COLORS,
@@ -411,6 +412,11 @@ class ShotListView(QTreeView):
     status_clicked = Signal(object)
     """A `ShotRow` whose status dot was clicked: section 3 focuses the Issues dock on it."""
 
+    ask_requested = Signal(object)
+    """A `ShotRow` right-clicked for Ask about this, offered only with Ask's tab."""
+
+    ask_enabled = False
+
     """`select_row` emptied the filter to reach a hidden row; the search box should follow."""
 
     """The list. Two levels, always expanded, fixed order, one row per shot."""
@@ -642,6 +648,9 @@ class ShotListView(QTreeView):
         skip.triggered.connect(lambda: self._toggle_skip_at(QPersistentModelIndex(index)))
         if row.rerun:
             self._add_cancel(menu, [row])
+        if self.ask_enabled:
+            menu.addSeparator()
+            menu.addAction(ASK_ABOUT_THIS).triggered.connect(lambda: self.ask_requested.emit(row))
         return menu
 
     def _show_menu(self, view: QTreeView, pos: QPoint) -> None:

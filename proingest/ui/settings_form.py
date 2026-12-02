@@ -77,16 +77,50 @@ COLOR = "Color"
 NAMING = "Naming"
 OUTPUT = "Output"
 ADVANCED = "Advanced"
+ASK = "Ask"
+
+THINKING_CHOICES = ("Off", "On")
 
 
-def sections() -> tuple[Section, ...]:
-    """Every section of the page, in the order PRD FR-12 lists them.
+def sections(ask: bool = False) -> tuple[Section, ...]:
+    """Every section of the page, in the order PRD FR-12 lists them, and Ask's last when
+    `ask`: only on a Mac where Ask could run (ASSISTANT_PLAN 5.4, OQ-111).
 
     A function rather than a constant because the Color section reads the pinned
     config's own names, and a constant would fix them at import time and then disagree
     with the library after a version bump - which is precisely the thing OQ-29 pinned
     the config to prevent.
     """
+    return _sections() + ((_ask_section(),) if ask else ())
+
+
+def _ask_section() -> Section:
+    return Section(
+        ASK,
+        (
+            Field("readonly.ask_model", "Model", "readonly"),
+            Field(
+                "app.ask_idle_minutes",
+                "Stop the model after",
+                "int",
+                "Minutes unused. The model takes about 20 GB of memory; stopping it gives that "
+                "back to Resolve, and the next question starts it again.",
+                minimum=1,
+                maximum=240,
+            ),
+            Field(
+                "app.ask_thinking",
+                "Think before answering",
+                "choice",
+                "Slower, and sometimes better on a hard question.",
+                options=THINKING_CHOICES,
+            ),
+        ),
+        note="Ask answers questions about the turnovers and suggests fixes. It runs on this Mac only.",
+    )
+
+
+def _sections() -> tuple[Section, ...]:
     return (
         Section(
             GENERAL,
@@ -300,6 +334,8 @@ def to_values(app: AppSettings, rules: qc.RuleSettings) -> dict[str, Any]:
         "app.ffmpeg_path": app.ffmpeg_path,
         "app.reference_crf": app.reference_crf,
         "app.exr_compression_level": app.exr_compression_level,
+        "app.ask_idle_minutes": app.ask_idle_minutes,
+        "app.ask_thinking": THINKING_CHOICES[app.ask_thinking],
         "rules.target_resolution": tuple(rules.target_resolution),
     }
     for name in (
@@ -338,6 +374,9 @@ def apply_values(
     app.ffmpeg_path = str(values.get("app.ffmpeg_path", app.ffmpeg_path))
     app.reference_crf = int(values.get("app.reference_crf", app.reference_crf))
     app.exr_compression_level = int(values.get("app.exr_compression_level", app.exr_compression_level))
+    app.ask_idle_minutes = int(values.get("app.ask_idle_minutes", app.ask_idle_minutes))
+    if "app.ask_thinking" in values:
+        app.ask_thinking = values["app.ask_thinking"] == THINKING_CHOICES[1]
     applied = qc.RuleSettings(
         min_duration_frames=int(values.get("rules.min_duration_frames", current.min_duration_frames)),
         max_duration_frames=int(values.get("rules.max_duration_frames", current.max_duration_frames)),

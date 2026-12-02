@@ -283,6 +283,7 @@ class RunController(QObject):
             qc.log_results(batch, "Run refused")
             self._refuse(MUST_FIX_TITLE, must_fix_text(found))
             window.show_issues()
+            window.ask_after_run(stopped=False, refused=found[0][1])
             return
 
         strip.say(PLANNING.format(count=len(batch.rows)))
@@ -614,6 +615,7 @@ class RunController(QObject):
         log.info("Run finished: %s", re.sub(r"<[^>]+>", "", text))
         window.update_state()
         self._idle()
+        window.ask_after_run(stopped=cancelled, reports_written=reports is not None)
 
     @staticmethod
     def _write_reports(batch: Batch, pattern: str) -> Path:

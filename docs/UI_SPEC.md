@@ -32,7 +32,7 @@ permanent status bar label says when it expires. Running from source never expir
 +------------------------------------------------------------------+
 | Fix-it report (a link, section 6.3)                              |
 +------------------------------------------------------------------+
-| Bottom dock (collapsible, tabs): Issues | Log | Deliverables | CSV View          |
+| Bottom dock (collapsible, tabs): Issues | Log | Deliverables | CSV View | Ask    |
 +------------------------------------------------------------------+
 | Status bar: scan/render progress bar, jobs running, ETA, GPU on/off |
 +------------------------------------------------------------------+
@@ -260,6 +260,28 @@ that the CSV leaves out. A generator or title is not a line.
   view from its folder again, so a CSV or AMF fixed on disk shows without a re-scan. Off when
   no turnover is in view and while a read is going.
 - Read only, like the rest of the dock.
+
+## 6.5 Ask tab (macOS only)
+
+The fifth tab of the Details dock, present only on a Mac with Apple Silicon, macOS 14 or later,
+and Ask's model installed (`ASSISTANT_PLAN.md`, OQ-111). Elsewhere there is no tab, no menu
+entry and no Settings section, and nothing says Ask is missing.
+
+- **The conversation**: Ben's questions, Ask's answers as they arrive, a line under them saying
+  "Thinking..." (or that the model is starting), a box to type in, **Ask** and **New conversation**.
+- **Cards**: a suggestion Ask makes is a card with what it will do, the value now and after where
+  there is one, a note when there is one (a CSV edit says Resolve's next export undoes it), and
+  **Do it** and **No**. Do it goes through the window's own code, so it waits while a scan or
+  run holds the batch (the card stays, and the line says so). A file change re-scans its
+  turnover, and the card then says what the re-scan found. Whatever Ben answered is told to Ask
+  with his next question.
+- **Ask about this**: on a shot's right-click menu and on a line of the Issues dock.
+- **After a failed run** Ask speaks first: the tab comes forward with an answer already started
+  (plan 6.4). A run Ben stopped, or one with nothing failed, changes nothing.
+- **Settings, Ask** (on a Mac that could run Ask): the model, **Install Model...** and **Remove
+  Model**, which act at once; minutes before an unused model is stopped; and thinking on or off.
+- **First launch**: when the pkg left a model file, a strip on the status bar says "Setting up
+  Ask: 8.2 of 20.4 GB" with Cancel while it copies; the app works meanwhile.
 
 ## 7. Run and progress
 

@@ -35,6 +35,11 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   `process` (the model in a spawned child, offline, a crash reported as `ModelStopped`; tested on
   Linux with scripted children). Neither has run the real model: MAC_SESSION has the check, OQ-115
   the assumed token limits. 4.3, `--ask-selftest`, built the same day. **Next: phase 5, the window.**
+- **2026-12-02, phase 5 built**: the Ask tab, cards carried out through the window's own
+  methods, Ask about this, speaking first after a failed or refused run, the Settings section
+  with Install Model and Remove Model, the first-launch install with its strip; UI_SPEC 6.5.
+  All on Linux with a scripted model (OQ-116). **Next: phase 6 (packaging, CI-Mac) and the rest
+  of phase 9's docs; phase 0 and the real model wait for a Mac.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -196,21 +201,26 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 
 ## Phase 5. The window (Linux, with the scripted backend; checked on the Mac)
 
-- [ ] 5.1 **The Ask tab** (plan 6.1): conversation view, input box, status line, New conversation;
+- [x] 5.1 **The Ask tab** (plan 6.1): conversation view, input box, status line, New conversation;
   absent when `availability()` is not ready.
-- [ ] 5.2 **Cards**: what, before and after, Do it and No; a done card says what happened and the
+- [x] 5.2 **Cards**: what, before and after, Do it and No; a done card says what happened and the
   re-scan's result; a refused one says why.
-- [ ] 5.3 **Ask about this**: on a shot's right-click menu and on an Issues dock finding.
-- [ ] 5.4 **After a failed run**: `run_controller`'s end of run calls 3.1; when it returns a summary,
+- [x] 5.3 **Ask about this**: on a shot's right-click menu and on an Issues dock finding.
+- [x] 5.4 **After a failed run**: `run_controller`'s end of run calls 3.1; when it returns a summary,
   the Ask tab comes forward and the opening turn starts.
-- [ ] 5.5 **App actions** wired to the existing window code (Re-scan, Build Stringout, Run, Save
+- [x] 5.5 **App actions** wired to the existing window code (Re-scan, Build Stringout, Run, Save
   Logs, Fix-it report, Finder), so locks and refusals apply.
-- [ ] 5.6 **Settings, Ask section**: the model and its state; Install Model... and Remove Model; idle
+- [x] 5.6 **Settings, Ask section**: the model and its state; Install Model... and Remove Model; idle
   minutes; thinking on or off. Shown only on a Mac where Ask could run.
-- [ ] 5.7 **First launch install** (plan 5.4): on start, 1.5 then 1.4 in a worker, a strip with
+- [x] 5.7 **First launch install** (plan 5.4): on start, 1.5 then 1.4 in a worker, a strip with
   progress and Cancel; the app usable meanwhile; the result in the log and the status bar.
-- [ ] 5.8 UI tests with the repo's `qt_app` fixture (`tests/conftest.py`) and the scripted backend: tab present or absent, a card done and
+- [x] 5.8 UI tests with the repo's `qt_app` fixture (`tests/conftest.py`) and the scripted backend: tab present or absent, a card done and
   refused, the failed-run opening, the install strip.
+
+*Phase 5 built on Linux (2026-12-02): `ui/ask_panel.py` (the view), `ui/ask.py` (the controller,
+the installer and its strip), hooks in `main_window`, `run_controller`, `issues`, `shot_list` and
+the Settings page; `tests/test_ui_ask.py`. Not built: 5.7's look in mounted disk images (the pkg
+replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumptions: OQ-116.*
 
 ## Phase 6. Packaging (CI-Mac)
 
@@ -247,9 +257,9 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 ## Phase 9. Docs (with the work, not after)
 
 - [x] 9.1 CLAUDE.md: the Mac-only exception; `core/assistant/`; the model process.
-- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-113 so far. OQ-111 to OQ-114 so far.
+- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-116 so far.
 - [ ] 9.3 `docs/PACKAGING.md`: the pkg, the model file, mlx in the bundle, the wheel target, size.
-- [ ] 9.4 `docs/UI_SPEC.md`: the Ask tab, cards, Ask about this, the failed-run opening, Settings.
+- [x] 9.4 `docs/UI_SPEC.md`: the Ask tab, cards, Ask about this, the failed-run opening, Settings.
 - [ ] 9.5 `docs/ARCHITECTURE.md`: the model process and the loop.
 - [ ] 9.6 `docs/guide/install.md` and `reference.md`: Ben's install folder, the first-launch strip,
   Ask; screenshots on the Mac.

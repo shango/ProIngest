@@ -57,28 +57,32 @@ from PySide6.QtWidgets import (
 from proingest import __version__
 from proingest.core import batchfile, expiry, exports, fixit, handover, logsetup, qc, scan
 from proingest.core import settings as core_settings
+from proingest.core.assistant import modelfile
 from proingest.core.models import (
     DEFAULT_BATCH_NAME,
     Batch,
     MediaInfo,
+    QCResult,
     ShotRow,
     Turnover,
 )
+from proingest.ui import ask as ui_ask
 from proingest.ui import background, metadata, paths, settings_form, toolbar_help
+from proingest.ui.ask_panel import AskPanel
 from proingest.ui.autosave import AutoSaver
 from proingest.ui.background import Background, Failure
 from proingest.ui.batch_bar import BatchBar
 from proingest.ui.deliverables import DeliverablesDock
 from proingest.ui.handover_view import LOADING, HandoverView, scanning_text
-from proingest.ui.issues import IssuesDock
+from proingest.ui.issues import Issue, IssuesDock
 from proingest.ui.log_view import SAVE_TEXT, LogView
 from proingest.ui.metadata_pane import MetadataPane
 from proingest.ui.run_controller import RunController
 from proingest.ui.run_strip import RunStrip
 from proingest.ui.scanner import Scanner
-from proingest.ui.settings_dialog import SettingsDialog
+from proingest.ui.settings_dialog import AskHooks, SettingsDialog
 from proingest.ui.shot_list import ShotListView
-from proingest.ui.shot_model import DisplayMode, ShotListModel
+from proingest.ui.shot_model import SHOT, DisplayMode, ShotListModel
 
 log = logging.getLogger(__name__)
 
@@ -195,6 +199,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_bottom_dock()
         self._build_status_bar()
+        self._build_ask()
         self._restore_window_state()
 
     # --- construction ---------------------------------------------------------------
@@ -440,6 +445,8 @@ class MainWindow(QMainWindow):
         self.autosave.watch(batch, path)
         self._batch_path = path
         self._batch_open = True
+        if self.ask is not None:
+            self.ask.new_conversation()
         self.batch_bar.set_batch_name(batch.name)
         self.batch_bar.show_delivery_root(batch.delivery_root)
         self.show_results()
@@ -592,6 +599,9 @@ class MainWindow(QMainWindow):
             core_settings.save(self._settings, self._settings_path)
         except OSError as exc:  # review, 2026-11-11: it raised out of the slot
             self.report_problem("Settings not saved", f"{exc}. They apply until ProIngest closes.")
+        if self.ask is not None and self.ask.thinking != self._settings.ask_thinking:
+            self._drop_ask()
+            self.refresh_ask()
         if not self._batch_open:
             return
         batch = self.batch
@@ -610,7 +620,11 @@ class MainWindow(QMainWindow):
     def settings_dialog(self) -> SettingsDialog:
         """Built here so a test can hand back one it has already answered."""
         rules = qc.settings_for(self.batch) if self._batch_open else self._app_rules()
-        return SettingsDialog(self._settings, rules, self)
+        state = self._ask_state
+        hooks = None
+        if state.could_install:
+            hooks = AskHooks(ui_ask.model_line(state), state.ready, self.install_model, self.remove_model)
+        return SettingsDialog(self._settings, rules, self, ask=hooks)
 
     def _app_rules(self) -> qc.RuleSettings:
         """The thresholds a new batch would start from, or the defaults.
@@ -639,6 +653,11 @@ class MainWindow(QMainWindow):
     def _busy(self) -> bool:
         """A scan, a run or a disk step in hand: the batch is locked until it ends (D15)."""
         return self.scanner.busy or self.run.busy or self.disk.busy
+
+    @property
+    def locked(self) -> bool:
+        """`_busy`, for Ask's cards, which wait for the lock as the menus do."""
+        return self._busy()
 
     def _may_abandon_current(self) -> bool:
         """Write or discard what the open batch still owes, and say whether to go on."""
@@ -920,7 +939,13 @@ class MainWindow(QMainWindow):
         if not self._batch_open or self._busy() or self._expired():
             return
         folder = self.ask_folder("New Folder Location", turnover.folder.parent)
-        if folder is None:
+        if folder is not None:
+            self.relocate_turnover_to(turnover, folder)
+
+    def relocate_turnover_to(self, turnover: Turnover, folder: Path) -> None:
+        """Re-scan a turnover from a new folder: New Folder Location's, and Ask's after it
+        renames a turnover folder (ASSISTANT_PLAN 6.3)."""
+        if not self._batch_open or self._busy() or self._expired():
             return
         self._rescanning[turnover.turnover_id] = (turnover, list(self.batch.rows_for(turnover.turnover_id)))
         self._scan([(folder, turnover.turnover_id)])
@@ -1002,6 +1027,8 @@ class MainWindow(QMainWindow):
             qc.log_results(self.batch, "after the scan")
         self.update_state()
         self.refresh_handover()
+        if self.ask is not None:
+            self.ask.scan_finished()
 
     # --- what is enabled, and what the centre shows -----------------------------------
 
@@ -1505,6 +1532,114 @@ class MainWindow(QMainWindow):
         self.expiry_warning.setVisible(False)
         self.statusBar().addPermanentWidget(self.expiry_warning)
 
+    # --- Ask, macOS only (ASSISTANT_PLAN, OQ-111) ---------------------------------------
+
+    def _build_ask(self) -> None:
+        """The Ask tab when this Mac has a model, and the first launch's install when it
+        could have one and the pkg left one (plan 5.4). Elsewhere, nothing at all."""
+        self.ask: ui_ask.AskController | None = None
+        self.ask_panel: AskPanel | None = None
+        self.installer = ui_ask.ModelInstaller(self)
+        self.install_strip = ui_ask.InstallStrip(self)
+        self.statusBar().addPermanentWidget(self.install_strip)
+        self.installer.progressed.connect(self.install_strip.show_progress)
+        self.installer.done.connect(self._installed)
+        self.install_strip.cancel.clicked.connect(self.installer.cancel)
+        self.issues.ask_requested.connect(self._ask_about_issue)
+        self.shot_list.ask_requested.connect(self._ask_about_row)
+        self.refresh_ask()
+        state = self._ask_state
+        if not state.ready:
+            log.debug("Ask is not available: %s", state.reason)
+        if state.could_install and not state.ready:
+            found = ui_ask.model_files()
+            if found:
+                self.install_model(found[0])
+
+    def refresh_ask(self) -> None:
+        """Add or take away the Ask tab to match whether a model is installed."""
+        state = self._ask_state = ui_ask.availability()
+        if state.ready and self.ask is None:
+            assert state.model is not None
+            panel = AskPanel(self.bottom_tabs)
+            self.bottom_tabs.addTab(panel, ui_ask.ASK_TAB)
+            backend = ui_ask.make_backend(state.model, self._settings.ask_thinking)
+            self.ask = ui_ask.AskController(self, panel, backend, self._settings.ask_thinking)
+            self.ask_panel = panel
+        elif not state.ready and self.ask is not None:
+            self._drop_ask()
+        self.issues.ask_enabled = self.shot_list.ask_enabled = self.ask is not None
+
+    def _drop_ask(self) -> None:
+        if self.ask is None or self.ask_panel is None:
+            return
+        self.ask.shutdown()
+        self.bottom_tabs.removeTab(self.bottom_tabs.indexOf(self.ask_panel))
+        self.ask_panel.deleteLater()
+        self.ask.deleteLater()
+        self.ask, self.ask_panel = None, None
+        self.issues.ask_enabled = self.shot_list.ask_enabled = False
+
+    def _ask_about_issue(self, issue: Issue) -> None:
+        if self.ask is not None:
+            self.ask.ask_about_issue(issue)
+
+    def _ask_about_row(self, row: ShotRow) -> None:
+        if self.ask is not None:
+            self.ask.ask_about_row(row)
+
+    def show_ask(self) -> None:
+        if self.ask_panel is not None:
+            self.bottom_dock.show()
+            self.bottom_tabs.setCurrentWidget(self.ask_panel)
+
+    def ask_after_run(
+        self, *, stopped: bool, reports_written: bool = True, refused: QCResult | None = None
+    ) -> None:
+        """The run controller's end of a run: Ask speaks first if it failed (plan 6.4)."""
+        if self.ask is not None:
+            self.ask.after_run(stopped=stopped, reports_written=reports_written, refused=refused)
+
+    def set_shot_code(self, row: ShotRow, code: str) -> bool:
+        """A shot code correction from an Ask card, through the list's own edit, so it is
+        recorded, autosaved and re-checked as one typed in the Shot cell is."""
+        index = self.shot_model.index_for_row(row)
+        return index.isValid() and self.shot_model.setData(index.siblingAtColumn(SHOT), code)
+
+    def install_model(self, pack: Path) -> None:
+        """Copy a model file in, off this thread, with the strip showing progress."""
+        if self.installer.busy:
+            return
+        self._drop_ask()
+        log.info("ask: installing the model from %s", pack)
+        self.install_strip.start()
+        self.installer.start(pack, paths.models_dir())
+
+    def _installed(self, result: object) -> None:
+        self.install_strip.hide()
+        if isinstance(result, Failure):
+            canceled = isinstance(result.error, modelfile.InstallCanceled)
+            text = "Ask's setup was canceled" if canceled else f"Ask could not be set up: {result.error}"
+            log.warning("ask: %s", text)
+        else:
+            text = "Ask is ready, in the Details panel"
+            log.info("ask: the model is installed in %s", cast("modelfile.InstalledModel", result).folder)
+        self.statusBar().showMessage(text)
+        self.refresh_ask()
+
+    def remove_model(self) -> None:
+        if self.installer.busy:
+            return
+        model = self._ask_state.model
+        self._drop_ask()
+        if model is not None:
+            try:
+                modelfile.remove_model(model)
+            except OSError as exc:
+                self.report_problem("Ask's model not removed", str(exc))
+            log.info("ask: the model in %s was removed", model.folder)
+        self.refresh_ask()
+
     # --- what the window remembers ---------------------------------------------------
 
     def _restore_window_state(self) -> None:
@@ -1569,6 +1704,9 @@ class MainWindow(QMainWindow):
         self.disk.shutdown(deadline)
         self.handover_reader.shutdown(deadline)
         self.run.shutdown(deadline)
+        if self.ask is not None:
+            self.ask.shutdown(deadline)
+        self.installer.shutdown(deadline)
         self.log_view.detach()
         try:
             self.save_window_state()

@@ -19,6 +19,9 @@ typing, not a person asking for a height of zero.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -32,6 +35,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -68,6 +72,24 @@ CHECKED_FORM = ("rules.target_resolution", "rules.max_duration_frames")
 RECHECKED_BY = ("rules.target_resolution", "rules.min_duration_frames", "rules.max_duration_frames")
 """The editors whose change can change a `form_problems` answer."""
 
+INSTALL_MODEL = "Install Model..."
+REMOVE_MODEL = "Remove Model"
+MODEL_FILES = "Ask model (*.proingest-model)"
+REMOVE_QUESTION = (
+    "Remove Ask's model? Ask is gone until a model is installed again, which copies about 20 GB."
+)
+
+
+@dataclass(frozen=True)
+class AskHooks:
+    """The Ask section's two buttons, which act at once rather than on Apply: each is a
+    20 GB copy or delete, not a preference (ASSISTANT_PLAN 5.4). The window does both."""
+
+    model_line: str
+    installed: bool
+    install: Callable[[Path], None]
+    remove: Callable[[], None]
+
 
 class SettingsDialog(QDialog):
     """The page, opened modally over the window.
@@ -77,7 +99,13 @@ class SettingsDialog(QDialog):
     caller then writes to is the caller's business (`MainWindow.open_settings`).
     """
 
-    def __init__(self, app: AppSettings, rules: qc.RuleSettings, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        app: AppSettings,
+        rules: qc.RuleSettings,
+        parent: QWidget | None = None,
+        ask: AskHooks | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setObjectName("settings_dialog")
@@ -87,10 +115,13 @@ class SettingsDialog(QDialog):
         self._app = app
         self._rules = rules
         self._values = settings_form.to_values(app, rules)
+        self._ask = ask
+        if ask is not None:
+            self._values["readonly.ask_model"] = ask.model_line
         self._editors: dict[str, QWidget] = {}
         self._problems: dict[str, QLabel] = {}
         """The line under each `CHECKED_FORM` field."""
-        self._sections = settings_form.sections()
+        self._sections = settings_form.sections(ask=ask is not None)
 
         self.list = QListWidget(self)
         self.list.setObjectName("settings_sections")
@@ -148,9 +179,48 @@ class SettingsDialog(QDialog):
             if field.help:
                 form.addRow("", self._note(field.help))
         layout.addLayout(form)
+        if section.title == settings_form.ASK and self._ask is not None:
+            layout.addLayout(self._ask_buttons(self._ask))
         layout.addStretch(1)
         page.setEnabled(section.enabled)
         return page
+
+    def _ask_buttons(self, ask: AskHooks) -> QHBoxLayout:
+        row = QHBoxLayout()
+        self.install_button = QPushButton(INSTALL_MODEL, self)
+        self.install_button.clicked.connect(self._install_model)
+        self.remove_button = QPushButton(REMOVE_MODEL, self)
+        self.remove_button.setEnabled(ask.installed)
+        self.remove_button.clicked.connect(self._remove_model)
+        row.addWidget(self.install_button)
+        row.addWidget(self.remove_button)
+        row.addStretch(1)
+        return row
+
+    def _install_model(self) -> None:
+        chosen = self.ask_model_file()
+        if chosen is not None and self._ask is not None:
+            self._ask.install(chosen)
+            self.install_button.setEnabled(False)
+            self.remove_button.setEnabled(False)
+
+    def _remove_model(self) -> None:
+        if self._ask is not None and self.confirm_remove():
+            self._ask.remove()
+            self.remove_button.setEnabled(False)
+            editor = self._editors.get("readonly.ask_model")
+            if isinstance(editor, QLabel):
+                editor.setText("No model is installed")
+
+    def ask_model_file(self) -> Path | None:
+        """Overridden in tests, which cannot answer a native modal dialog."""
+        chosen, _ = QFileDialog.getOpenFileName(self, INSTALL_MODEL, "", MODEL_FILES)
+        return Path(chosen) if chosen else None
+
+    def confirm_remove(self) -> bool:
+        """Overridden in tests."""
+        answer = QMessageBox.question(self, REMOVE_MODEL, REMOVE_QUESTION)
+        return answer == QMessageBox.StandardButton.Yes
 
     def _note(self, text: str) -> QLabel:
         label = QLabel(text, self)

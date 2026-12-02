@@ -39,6 +39,7 @@ RANGES: dict[str, tuple[int, int]] = {
     "workers": (1, 32),
     "reference_crf": (0, 51),
     "exr_compression_level": (0, 200),
+    "ask_idle_minutes": (1, 240),
 }
 """The inclusive bounds the Settings page's spin boxes allow (`ui/settings_form.py`, UI_SPEC
 section 9). A value outside them is a hand edit, and it reads back as the default as a value
@@ -151,6 +152,13 @@ class AppSettings:
     than indexes, so reordering the sections does not silently collapse a different one.
     """
 
+    ask_idle_minutes: int = 10
+    """Minutes Ask's model may sit unused before it is stopped and its memory given back
+    to Resolve (ASSISTANT_PLAN section 7). macOS only, as Ask is."""
+
+    ask_thinking: bool = False
+    """Whether Ask reasons before it answers: slower, sometimes better (plan 3 and 7)."""
+
     unknown: dict[str, Any] = field(default_factory=dict)
     """Keys a newer version wrote that this one does not know, kept so a save does not
     delete them. Never read; it exists so downgrading is not destructive."""
@@ -171,6 +179,8 @@ class AppSettings:
             "reference_crf": self.reference_crf,
             "exr_compression_level": self.exr_compression_level,
             "metadata_collapsed": list(self.metadata_collapsed),
+            "ask_idle_minutes": self.ask_idle_minutes,
+            "ask_thinking": self.ask_thinking,
         }
 
     @classmethod
@@ -217,8 +227,16 @@ class AppSettings:
             reference_crf=read("reference_crf", int),
             exr_compression_level=read("exr_compression_level", int),
             metadata_collapsed=read("metadata_collapsed", lambda value: [str(item) for item in value]),
+            ask_idle_minutes=read("ask_idle_minutes", int),
+            ask_thinking=read("ask_thinking", _boolean),
             unknown={key: value for key, value in data.items() if key not in known},
         )
+
+
+def _boolean(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError("not true or false")
+    return value
 
 
 def load(path: Path) -> AppSettings:

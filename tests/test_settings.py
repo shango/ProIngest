@@ -254,7 +254,7 @@ class TestANumberOutOfRange:
         """One range per field: the page's spin box and the loader must agree."""
         from proingest.ui import settings_form
 
-        fields = {f.key: f for section in settings_form.sections() for f in section.fields}
+        fields = {f.key: f for section in settings_form.sections(ask=True) for f in section.fields}
         for name, (low, high) in settings.RANGES.items():
             field = fields[f"app.{name}"]
             assert (field.minimum, field.maximum) == (low, high), name

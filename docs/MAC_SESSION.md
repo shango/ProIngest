@@ -575,3 +575,16 @@ Treat it as a working session with the editor rather than a delivery.
   `<think>` or `<tool_call>` text in it, and the line `called fix_notes {'rule_id': 'QC-012'}` shows
   the tool call parsed. Note the two times it prints and the memory in Activity Monitor while it
   runs; it gives the memory back when it exits.
+- [ ] **Ask in the window (2026-12-02, `ui/ask.py`, `ui/ask_panel.py`; UI_SPEC 6.5).** With the
+  `ask` extra and a model installed: (1) the Details dock has an Ask tab; ask "What is wrong with
+  this batch?" on a real turnover: the status line says the model is starting, the answer
+  streams in readable pieces with no `<think>` or `<tool_call>` text, and the window stays
+  responsive while it does. (2) Right-click a shot and a line of the Issues dock: Ask about this
+  is there and starts a question. (3) Accept a card (a set aside, or a rename on a copy of a
+  turnover): the file moves, the turnover re-scans, the card says what the re-scan found, and a
+  backup or a log line `ask: ... (confirmed)` is where UI_SPEC says. (4) Fail a run on purpose
+  (a delivery root made read-only): the Ask tab comes forward and speaks first. (5) Leave it
+  idle past Settings' minutes (set 1): the model's memory leaves Activity Monitor. (6) Settings,
+  Ask: Remove Model takes the tab away and the folder from `~/Library/Application Support/
+  ProIngest/Models`; Install Model... with a `.proingest-model` shows the strip, the GB count,
+  and Cancel works. Note how the cards and the panel look, light and dark.
