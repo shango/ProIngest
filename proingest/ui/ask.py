@@ -248,8 +248,8 @@ class AskController(QObject):
         if proposal.kind == "rename_turnover":
             assert proposal.path is not None
             window.relocate_turnover_to(turnover, proposal.path.with_name(proposal.after))
-        else:
-            window.rescan([turnover])
+            return self._await_scan(card, turnover, "Done.", proposal.after)
+        window.rescan([turnover])
         return self._await_scan(card, turnover, "Done.")
 
     def _app_action(self, proposal: Proposal, card: Card) -> str:
@@ -280,11 +280,13 @@ class AskController(QObject):
             return "Opened."
         raise Refused(f"{action} is not an action")
 
-    def _await_scan(self, card: Card, turnover: Turnover, done: str) -> str:
+    def _await_scan(self, card: Card, turnover: Turnover, done: str, name: str = "") -> str:
+        """`name` is the folder's new name after a rename; the turnover still has the old one."""
+        name = name or turnover.folder.name
         if not self.window.scanner.busy:
-            return f"{done} Re-scan {turnover.folder.name} to see the result."
+            return f"{done} Re-scan {name} to see the result."
         self.awaiting.append((card, turnover.turnover_id, done))
-        return f"{done} Re-scanning {turnover.folder.name}..."
+        return f"{done} Re-scanning {name}..."
 
     def scan_finished(self) -> None:
         """Each card waiting on the re-scan says what it found, and the model is told."""

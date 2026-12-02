@@ -246,6 +246,24 @@ class TestCards:
         assert clip.exists()
         assert card.result.text() == "Not done: extra.mov has changed since Ask read it; ask again."
 
+    def test_a_renamed_turnover_is_scanned_from_its_new_name(
+        self, window: DrivenWindow, turns: Turns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder = tmp_path / "collected files"
+        folder.mkdir()
+        self.open_batch(window, folder)
+        new = "turnover161_10_28_26_ericscheid"
+        call = ToolCall("propose_rename_turnover", {"turnover": folder.name, "new_name": new, "why": "w"})
+        turns.turns += [Turn("", (call,)), Turn("Rename it?")]
+        assert window.ask is not None and window.ask_panel is not None
+        window.ask.ask("Why no stringout?")
+        moved: list[Path] = []
+        monkeypatch.setattr(Scanner, "busy", property(lambda self: bool(moved)))
+        monkeypatch.setattr(window, "relocate_turnover_to", lambda turnover, to: moved.append(to))
+        window.ask_panel.cards[0].do_it.click()
+        assert moved == [tmp_path / new] and (tmp_path / new).is_dir() and not folder.exists()
+        assert window.ask_panel.cards[0].result.text() == f"Done. Re-scanning {new}..."
+
     def test_an_app_action_goes_through_the_window(
         self, window: DrivenWindow, turns: Turns, tmp_path: Path
     ) -> None:
