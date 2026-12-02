@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from proingest.core import clf, frames, logsetup, metacsv, naming
-from proingest.core.assistant import knowledge
+from proingest.core.assistant import knowledge, manual
 from proingest.core.assistant.loop import Tool
 from proingest.core.models import Batch, MediaInfo, QCResult, ShotRow, Turnover
 
@@ -33,6 +33,9 @@ class Workspace:
     log_dir: Path | None = None
     docs_root: Path = knowledge.DOCS_DIR
     show_pattern: str = naming.DEFAULT_SHOW_PATTERN
+    manual: Path | None = None
+    """The Resolve manual's index (`manual.py`); `resolve_manual` is offered only when it exists."""
+
     listings: dict[Path, str] = field(default_factory=dict)
     """`folder()`'s answers, kept for the conversation: a Drive folder is listed once."""
 
@@ -288,7 +291,7 @@ def read_tools(ws: Workspace) -> list[Tool]:
         return lambda **kwargs: function(ws, **kwargs)
 
     text = {"type": "string"}
-    return [
+    tools = [
         Tool(
             "findings",
             "What ProIngest found wrong, for the batch, a turnover or one shot. "
@@ -358,3 +361,17 @@ def read_tools(ws: Workspace) -> list[Tool]:
         ),
         Tool("run_log", "The last run from the log: what failed, why, and how it ended.", {}, bind(run_log)),
     ]
+    index = ws.manual
+    if index is not None and index.is_file():
+        tools.insert(
+            3,
+            Tool(
+                "resolve_manual",
+                "Search the DaVinci Resolve manual, in Resolve's own words (Metadata Editor, Render "
+                "Queue, Clip Attributes). Each passage starts with its page: cite it as manual page N.",
+                {"query": text},
+                lambda query: manual.search_manual(query, index),
+                ("query",),
+            ),
+        )
+    return tools

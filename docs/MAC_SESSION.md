@@ -595,3 +595,9 @@ Treat it as a working session with the editor rather than a delivery.
   Copy the JSON files into `tests/ask_recordings/` and commit them, so CI replays them; record the
   pass counts and times in ASSISTANT_PLAN section 8 and choose the default for Think before
   answering (V10).
+- [ ] **The Resolve manual for Ask (2026-12-03, task 2.13).** Put
+  `DaVinci_Resolve_21_Reference_Manual.pdf` (Blackmagic's download) beside the model file in the
+  install folder, then launch. Within a few minutes the log says "the Resolve manual is indexed" and
+  `resolve-manual.json` is in `~/Library/Application Support/ProIngest/Models`; note how long it took.
+  The window stays responsive meanwhile. Start a new conversation and ask "How do I export an ALE
+  from Resolve?": the answer cites manual page 4248.

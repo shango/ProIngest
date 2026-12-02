@@ -1555,6 +1555,10 @@ class MainWindow(QMainWindow):
             found = ui_ask.model_files()
             if found:
                 self.install_model(found[0])
+        self.manual_indexer = ui_ask.ManualIndexer(self)
+        pdfs = ui_ask.manual_files() if state.could_install else []
+        if pdfs:
+            self.manual_indexer.start(pdfs, ui_ask.manual_index())
 
     def refresh_ask(self) -> None:
         """Add or take away the Ask tab to match whether a model is installed."""
@@ -1707,6 +1711,7 @@ class MainWindow(QMainWindow):
         if self.ask is not None:
             self.ask.shutdown(deadline)
         self.installer.shutdown(deadline)
+        self.manual_indexer.shutdown(deadline)
         self.log_view.detach()
         try:
             self.save_window_state()

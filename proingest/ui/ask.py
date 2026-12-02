@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, cast
 from PySide6.QtCore import QDeadlineTimer, QObject, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QWidget
 
-from proingest.core.assistant import actions, failed_run, gate, modelfile, prompt
+from proingest.core.assistant import actions, failed_run, gate, manual, modelfile, prompt
 from proingest.core.assistant.actions import Proposal, Refused
 from proingest.core.assistant.backend import Backend
 from proingest.core.assistant.loop import Conversation, Reply
@@ -58,11 +58,25 @@ def make_backend(model: modelfile.InstalledModel, thinking: bool) -> Backend:
     return ProcessBackend(MlxFactory(model.folder, thinking))
 
 
-def model_files() -> list[Path]:
-    """Model files the pkg left for the first launch (plan 5.4): where it was opened from,
-    then beside the app. Never a search of the disk."""
+def _install_folders() -> list[Path]:
+    """Where the pkg was opened from, then beside the app. Never a search of the disk."""
     folders = modelfile.install_source_folders(paths.install_source_files())
-    return modelfile.find_model_files([*folders, modelfile.beside_app(Path(sys.executable))])
+    return [*folders, modelfile.beside_app(Path(sys.executable))]
+
+
+def model_files() -> list[Path]:
+    """Model files the pkg left for the first launch (plan 5.4)."""
+    return modelfile.find_model_files(_install_folders())
+
+
+def manual_files() -> list[Path]:
+    """Resolve manual PDFs left beside the model file (plan 6.6, Q9)."""
+    return manual.find_manuals(_install_folders())
+
+
+def manual_index() -> Path:
+    """The manual's index, beside the installed model, so it outlives the install folder."""
+    return paths.models_dir() / manual.INDEX_NAME
 
 
 def model_line(state: gate.Availability) -> str:
@@ -133,6 +147,7 @@ class AskController(QObject):
                 self.window.batch,
                 log_dir=paths.log_dir(),
                 show_pattern=settings_form.show_pattern_of(self.window.settings),
+                manual=manual_index(),
             )
             tools = read_tools(ws) + actions.action_tools(ws)
             system = prompt.system_prompt(tools, batch_summary(ws.batch))
@@ -359,6 +374,31 @@ class ModelInstaller(QObject):
 
     def shutdown(self, deadline: QDeadlineTimer | None = None) -> None:
         self.cancel()
+        self.background.shutdown(deadline)
+
+
+class ManualIndexer(QObject):
+    """Indexes the Resolve manual off the UI thread, once per PDF (task 2.13). About a
+    minute for the Reference Manual's 4,444 pages; a new conversation then has it."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.background = Background(self)
+        self._canceled = False
+
+    def start(self, pdfs: list[Path], index: Path) -> None:
+        self.background.run(
+            lambda: manual.index_manuals(pdfs, index, canceled=lambda: self._canceled), self._done
+        )
+
+    def _done(self, result: object) -> None:
+        if isinstance(result, Failure):
+            log.warning("ask: the Resolve manual was not indexed: %s", result.error)
+        elif result:
+            log.info("ask: the Resolve manual is indexed in %s", manual_index())
+
+    def shutdown(self, deadline: QDeadlineTimer | None = None) -> None:
+        self._canceled = True
         self.background.shutdown(deadline)
 
 

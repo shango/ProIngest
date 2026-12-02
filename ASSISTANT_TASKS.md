@@ -48,6 +48,11 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 - **2026-12-02, docs**: ARCHITECTURE (the package layout and an Ask section: two processes, tools
   in the window's process, absent elsewhere) and WORKFLOW (where Ask fits). PACKAGING and Ben's
   guide wait for phase 6. **Next: phase 0 on a Mac (V1 to V8), which unblocks phase 6.**
+- **2026-12-03, task 2.13, the Resolve manual**: `core/assistant/manual.py` and the
+  `resolve_manual` tool, indexed at launch from a PDF in the install folder (OQ-118). Checked on
+  Linux with the real Reference Manual, which also showed R8 in `RESOLVE_FIXES.md` citing the Photo
+  page's export (fixed: Add to Render Queue, then Start Render, pages 4212 to 4213). The model
+  download for 7.2 now resumes a dropped connection (`model_pack.download`).
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -173,10 +178,17 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
   and Ben's role; a test that it names every step's actor and stays under a token budget. **2026-12-02**: written for the model in `prompt.BRIEFING`, tested against WORKFLOW.md's terms rather than parsed from it, because the page's dated notes and rule numbers must not reach Ben.
 - [x] 2.12 **`docs(query)`**: bundled ProIngest docs split by heading, BM25 ranking, top passages
   with their file and heading. Tests: known questions return the right section. **2026-12-02**: `knowledge.search_docs`, BM25 in `knowledge.Index`.
-- [ ] 2.13 **`resolve_manual(query)`**: index a manual PDF by page on first launch (Q9; a PDF text
+- [x] 2.13 **`resolve_manual(query)`**: index a manual PDF by page on first launch (Q9; a PDF text
   library added to the `ask` extra), stored beside the model; the same ranking; passages with page
   numbers. Tests on a small generated PDF; on the Mac, the questions `RESOLVE_FIXES.md` answers
-  must return the pages it cites.
+  must return the pages it cites. **2026-12-03**: `core/assistant/manual.py` with pypdf 7.2.0;
+  a PDF in the install folder whose name says Resolve is indexed at launch, in the background, into
+  `Models/resolve-manual.json` under its printed page labels, with the chapter from each page's
+  footer; the tool is offered only when the index exists (OQ-118). Checked on Linux against the
+  real DaVinci Resolve 21 Reference Manual (4,444 pages, 74 s to index, 12 MB, a search in about
+  10 ms): a question in Resolve's words for each step `RESOLVE_FIXES.md` takes from the manual
+  returns a page it cites in the top three (`test_the_real_manual_...`, run with
+  `PROINGEST_RESOLVE_MANUAL`). It found R8's citation wrong (page 650 is the Photo page), fixed.
 - [ ] 2.14 **The Resolve bridge** (plan 6.7, only if Q10 is Studio and 0.6a passed): read tools and
   the set-field and export actions as cards; backups before an export overwrites a file; refused
   when Resolve is not running or the project does not match. Tests with a fake `resolve` object;
@@ -232,7 +244,7 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
 
 ## Phase 6. Packaging (CI-Mac)
 
-- [ ] 6.1 **The spec**: on macOS only, collect `mlx`, `mlx_lm`, `transformers`, `tokenizers` and
+- [ ] 6.1 **The spec**: on macOS only, collect `mlx`, `mlx_lm`, `transformers`, `tokenizers`, `pypdf` and
   their data; bundle the two notes docs. Windows and Linux bundles unchanged.
 - [ ] 6.2 **The wheel target** from 0.2 in the Mac CI job and `build/mac_build.sh`.
 - [ ] 6.3 **Info.plist**: the folder usage strings from 0.4.

@@ -294,7 +294,8 @@ Three layers, none of them trained into the model:
   **Where the text comes from is Q9**: Blackmagic's PDF carries no redistribution notice in its text
   (searched), so shipping its text inside the app is not assumed to be allowed. Proposed: the PDF goes
   in the install folder beside the model file, as Blackmagic publishes it, and the first launch
-  indexes it. The manual's edition must match Ben's Resolve (Q10).
+  indexes it. The manual's edition must match Ben's Resolve (Q10). **Built 2026-12-03** (task 2.13):
+  the Reference Manual's printed page labels are its page numbers, the ones `RESOLVE_FIXES.md` cites.
 
 ### 6.7 Working in Resolve (optional, Resolve Studio only)
 

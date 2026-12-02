@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from build import model_pack
-from proingest.core.assistant import gate, modelfile
+from proingest.core.assistant import gate, manual, modelfile
 from proingest.core.assistant.backend import Message, OnText, ScriptedBackend, ToolCall, ToolSchema, Turn
 from proingest.core.assistant.process import ModelStopped
 from proingest.core.models import Deliverable, QCResult
@@ -24,6 +24,7 @@ from proingest.ui.main_window import MainWindow
 from proingest.ui.scanner import Scanner
 from proingest.ui.settings_dialog import SettingsDialog
 from tests.fixtures.batches import batch, fail, row, turnover
+from tests.test_assistant_manual import PAGES, make_pdf
 from tests.test_runner import pump_until
 from tests.test_ui_shell import DrivenWindow
 
@@ -413,6 +414,21 @@ class TestInstall:
             window.install_model(damaged)
             assert window.ask is None
             assert window.statusBar().currentMessage().startswith("Ask could not be set up:")
+        finally:
+            window.log_view.detach()
+
+    def test_the_first_launch_indexes_the_manual_left_beside_the_model(
+        self, qt_app: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mac: Path
+    ) -> None:
+        pack = self.pack(tmp_path)
+        pdf = make_pdf(tmp_path / "DaVinci_Resolve_21_Reference_Manual.pdf", PAGES)
+        monkeypatch.setattr(ui_ask, "model_files", lambda: [pack])
+        monkeypatch.setattr(ui_ask, "manual_files", lambda: [pdf])
+        window = DrivenWindow(tmp_path / "settings.json")
+        try:
+            assert (mac / manual.INDEX_NAME).is_file()
+            assert window.ask is not None
+            assert "resolve_manual" in window.ask._conversation().tools
         finally:
             window.log_view.detach()
 

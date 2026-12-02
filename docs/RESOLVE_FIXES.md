@@ -122,7 +122,9 @@ What it has to be (`docs/COLOR_SESSION_EXPORT.md` section 3): the event, pan inc
 the turnover folder **under the EXR's name as a video** (`xxxx_001.mp4` beside `xxxx_001.exr`), in
 **sRGB Linear, ungraded**.
 
-- On the Deliver page, **Add to Render Queue**, then **Render All** (manual page 650).
+- On the Deliver page, select the timeline, choose the Render Settings, click **Add to Render Queue**,
+  then click **Start Render** (manual pages 4212 to 4213). (Page 650, cited here before 2026-12-03,
+  is the Photo page's still export, whose button is **Render All**.)
 - **Not verified:** the Deliver page settings that give sRGB Linear and no grade. Not written up yet.
 
 ## Rule by rule

@@ -56,6 +56,7 @@ proingest/
       loop.py            #   the conversation: tools offered, calls checked and run, 8 calls, 16k tokens
       prompt.py          #   the system prompt: role, briefing (WORKFLOW), voice, rules, the tools
       knowledge.py       #   a rule's fix note (RESOLVE_FIXES, FAILED_RUNS) and a search of the docs
+      manual.py          #   the Resolve manual PDF from the install folder, indexed by page
       tools.py           #   the read tools over the open batch: findings, files, CSV, EDL, color, log
       actions.py         #   the propose tools and the closed list of changes; apply_file_change
       csvedit.py         #   one CSV cell set, every other byte of Resolve's UTF-16 file kept
