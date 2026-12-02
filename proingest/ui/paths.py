@@ -57,3 +57,28 @@ def log_dir() -> Path:
         generic = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
         return generic.parent / "Logs" / APPLICATION_NAME
     return app_data_dir() / "logs"
+
+
+MODELS_FOLDER = "Models"
+
+
+def models_dir() -> Path:
+    """Where Ask's model is installed (ASSISTANT_PLAN.md 5.4): `Models` in the app data folder."""
+    return app_data_dir() / MODELS_FOLDER
+
+
+INSTALL_SOURCE = "install-source.json"
+
+
+def install_source_files() -> list[Path]:
+    """Where the Mac pkg's postinstall may have recorded the folder it was opened from.
+
+    The postinstall runs as root and writes into the system-wide app data folder,
+    `/Library/Application Support/ProIngest` on macOS, which is the second of Qt's
+    `AppDataLocation` folders there (the first is the user's own). Asking Qt keeps the
+    path out of the code (CLAUDE.md). Only macOS has a pkg, so elsewhere there is none.
+    """
+    if sys.platform != MACOS_LOGS:
+        return []
+    locations = QStandardPaths.standardLocations(QStandardPaths.StandardLocation.AppDataLocation)
+    return [Path(location) / INSTALL_SOURCE for location in locations[1:]]

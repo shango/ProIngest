@@ -563,3 +563,8 @@ Treat it as a working session with the editor rather than a delivery.
   one thing to fix (a turnover whose AMFs all name a camera ProIngest lacks will do) in Safari: the
   clips are folded under "N clips. Show them" and open on a click, and "Worth a look" is folded
   under the fixes. Both in light and dark mode.
+- [ ] **Ask: where the pkg's note is looked for (2026-12-02, `ui/paths.install_source_files`).**
+  In a Python shell from the app's environment with a `QApplication` named `ProIngest`, call
+  `paths.install_source_files()`: the list holds
+  `/Library/Application Support/ProIngest/install-source.json` (Qt's second `AppDataLocation`
+  folder on macOS) and not the user's own `~/Library/Application Support/ProIngest`.

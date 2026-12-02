@@ -16,6 +16,13 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   (the briefing, ProIngest's docs and the Resolve manual as search tools) and 6.7 (a small Resolve
   bridge, Studio only), V11 to V15, Q9 and Q10, tasks 0.6a and 2.11 to 2.14. **Next: the user's
   answers to Q1 to Q10, then phase 0 on a Mac and phase 1 on Linux, which do not depend on each other.**
+- **2026-12-02, later** (user: "Move forward with the plan and use your judgement", away): Q1 to
+  Q10 taken at the plan's proposals (OQ-112). **Phase 1 built**: the `ask` extra (Linux and
+  Windows install nothing new), `core/assistant/` with `modelfile` (the model file, install,
+  detect), `gate` (can Ask run here), `backend` (the interface and `ScriptedBackend`), `loop`
+  (the conversation), `prompt` (role, briefing, voice, rules); `ui/paths` models folder and
+  install-source files; `build/model_pack.py` (7.1). CLAUDE.md has the Mac-only exception.
+  **Next: phase 2 on Linux (fix notes, docs search, the read tools, proposals, the CSV writer).**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -32,16 +39,19 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 
 ## Phase Q. Decisions (the user)
 
-- [ ] Q1. Where a set-aside file goes (plan 10).
-- [ ] Q2. Cloud model for testing, or local only.
-- [ ] Q3. CSV edits allowed.
-- [ ] Q4. Does Ben type.
-- [ ] Q5. Ben's macOS version (14 or later needed).
-- [ ] Q6. pkg replaces the dmg, or both.
-- [ ] Q7. Speak first after a scan too.
-- [ ] Q8. Drive or USB for the install folder.
-- [ ] Q9. The Resolve manual's PDF in the install folder, or cite our notes' pages only.
-- [ ] Q10. Resolve Studio or free, and which version.
+`[~]`: built to the plan's proposal while unanswered (OQ-112, user 2026-12-02: "Move forward with
+the plan and use your judgement"). Each is easy to change; Q10 alone blocks something (2.14).
+
+- [~] Q1. Where a set-aside file goes (plan 10).
+- [~] Q2. Cloud model for testing, or local only.
+- [~] Q3. CSV edits allowed.
+- [~] Q4. Does Ben type.
+- [~] Q5. Ben's macOS version (14 or later needed).
+- [~] Q6. pkg replaces the dmg, or both.
+- [~] Q7. Speak first after a scan too.
+- [~] Q8. Drive or USB for the install folder.
+- [~] Q9. The Resolve manual's PDF in the install folder, or cite our notes' pages only.
+- [~] Q10. Resolve Studio or free, and which version.
 
 ## Phase 0. Checks on a Mac (settle plan 4 before building on it)
 
@@ -72,37 +82,37 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 
 ## Phase 1. Foundations (Linux)
 
-- [ ] 1.1 **Dependencies.** `pyproject.toml`: an optional extra `ask = ["mlx-lm==0.32.2; sys_platform == 'darwin' and platform_machine == 'arm64'"]`; `uv.lock` updated; mypy overrides for
+- [x] 1.1 **Dependencies.** `pyproject.toml`: an optional extra `ask = ["mlx-lm==0.32.2; sys_platform == 'darwin' and platform_machine == 'arm64'"]`; `uv.lock` updated; mypy overrides for
   `mlx.*`, `mlx_lm.*`, `transformers.*` (not installed on Linux). Done when: Linux and Windows CI
   install nothing new; `uv sync --extra dev` unchanged on Linux.
-- [ ] 1.2 **`core/assistant/__init__.py` and the gate.** `availability()` returns a reason or ready:
+- [x] 1.2 **`core/assistant/__init__.py` and the gate.** `availability()` returns a reason or ready:
   platform darwin, arm64, macOS 14 or later, model installed (1.4), runtime importable (checked by
   `importlib.util.find_spec`, never imported in the window). Tests for each reason with the
   platform faked.
-- [ ] 1.3 **The model file format** (plan 5.2): `core/assistant/modelfile.py`: read the manifest,
+- [x] 1.3 **The model file format** (plan 5.2): `core/assistant/modelfile.py`: read the manifest,
   check its format version, list files. Tests with a tiny fake model file made in a fixture.
-- [ ] 1.4 **Install and detect** (plan 5.4, 5.5): `install_from(path, dest, progress, cancel)`:
+- [x] 1.4 **Install and detect** (plan 5.4, 5.5): `install_from(path, dest, progress, cancel)`:
   free space check, stream each stored entry to a temp folder with SHA-256, compare, rename into
   place; a mismatch, a short read or a cancel deletes the temp and raises with a reason.
   `installed_model(root)`: the manifest present and every file at its size, no hashing. Tests: a
   good install, a corrupt byte, a missing file, too little space (faked), a cancel, a second install
   over the first.
-- [ ] 1.5 **Finding the model file** (plan 5.4 step 1): read `install-source.json`; the image paths
+- [~] 1.5 **Finding the model file** (plan 5.4 step 1): read `install-source.json`; the image paths
   of mounted ProIngest disk images; beside the app. Pure functions given those inputs; the one
   `hdiutil info -plist` call goes in the module CLAUDE.md allows for subprocesses or a new one named
   for it (decide with the user: CLAUDE.md says ffmpeg and ffprobe go only through `core/ffmpeg.py`).
-  Tests with fake inputs.
-- [ ] 1.6 **Paths.** `ui/paths.py`: the models folder (`<app data>/Models`), the install-source
+  Tests with fake inputs. **2026-12-02**: the pure parts built (`install_source_folders`, `find_model_files`, `beside_app`); the `hdiutil` lookup of mounted images is left out while the pkg replaces the dmg (OQ-112, Q6), since then no image is mounted.
+- [x] 1.6 **Paths.** `ui/paths.py`: the models folder (`<app data>/Models`), the install-source
   file (`/Library/Application Support/ProIngest/install-source.json` on macOS, nothing elsewhere).
-- [ ] 1.7 **The backend interface.** `Backend` protocol: `start(messages, tools) -> iterator of
+- [x] 1.7 **The backend interface.** `Backend` protocol: `start(messages, tools) -> iterator of
   events` (text, tool call, done, error). `ScriptedBackend` replays a list of model turns for tests.
-- [ ] 1.8 **The loop** (plan 7): messages in, tool calls run, results appended, stop at an answer or
+- [x] 1.8 **The loop** (plan 7): messages in, tool calls run, results appended, stop at an answer or
   8 calls; unknown tool or bad arguments become a tool error the model sees, never an exception;
   context trimmed under a token budget (oldest tool results first, counted by a function the
   backend supplies). Tests through `ScriptedBackend`.
-- [ ] 1.9 **The system prompt** (plan 6.5, A8): built from the voice rules in `core/fixit.py`'s
+- [x] 1.9 **The system prompt** (plan 6.5, A8): built from the voice rules in `core/fixit.py`'s
   docstring, the tool list and the batch's summary; a test that it names every tool and no rule
-  outside the notes.
+  outside the notes. **2026-12-02**: `prompt.py`; the briefing (2.11) is in it.
 
 ## Phase 2. Tools and actions (Linux)
 
@@ -134,8 +144,8 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 - [ ] 2.10 **App actions**: proposals for Re-scan (shot, turnover), Build Stringout, Run, Save Logs,
   open the Fix-it report, open in Finder. Core describes them; the window does them (5.5).
 
-- [ ] 2.11 **The briefing** (plan 6.6): a short text built from `docs/WORKFLOW.md`'s three tables
-  and Ben's role; a test that it names every step's actor and stays under a token budget.
+- [x] 2.11 **The briefing** (plan 6.6): a short text built from `docs/WORKFLOW.md`'s three tables
+  and Ben's role; a test that it names every step's actor and stays under a token budget. **2026-12-02**: written for the model in `prompt.BRIEFING`, tested against WORKFLOW.md's terms rather than parsed from it, because the page's dated notes and rule numbers must not reach Ben.
 - [ ] 2.12 **`docs(query)`**: bundled ProIngest docs split by heading, BM25 ranking, top passages
   with their file and heading. Tests: known questions return the right section.
 - [ ] 2.13 **`resolve_manual(query)`**: index a manual PDF by page on first launch (Q9; a PDF text
@@ -203,9 +213,9 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 
 ## Phase 7. The model file (a developer, once per model)
 
-- [ ] 7.1 **`build/model_pack.py`**: download the two pinned revisions (plan 3), write the manifest,
+- [x] 7.1 **`build/model_pack.py`**: download the two pinned revisions (plan 3), write the manifest,
   `LICENSE` and `NOTICE.txt`, pack stored Zip64 as `.proingest-model`, read it back and verify.
-  Tests on a tiny fake model.
+  Tests on a tiny fake model. **2026-12-02**: built and tested on a tiny fake model; it checks each download against the checksum Hugging Face publishes and packs every file of the revision but `.gitattributes`. Not yet run for the real model (7.2).
 - [ ] 7.2 Make `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` and record its SHA-256 in the plan.
 
 ## Phase 8. The test set (Linux for the scoring, Mac for the model)
@@ -220,15 +230,15 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 
 ## Phase 9. Docs (with the work, not after)
 
-- [ ] 9.1 CLAUDE.md: the Mac-only exception; `core/assistant/`; the model process.
-- [ ] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111.
+- [x] 9.1 CLAUDE.md: the Mac-only exception; `core/assistant/`; the model process.
+- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-113 so far.
 - [ ] 9.3 `docs/PACKAGING.md`: the pkg, the model file, mlx in the bundle, the wheel target, size.
 - [ ] 9.4 `docs/UI_SPEC.md`: the Ask tab, cards, Ask about this, the failed-run opening, Settings.
 - [ ] 9.5 `docs/ARCHITECTURE.md`: the model process and the loop.
 - [ ] 9.6 `docs/guide/install.md` and `reference.md`: Ben's install folder, the first-launch strip,
   Ask; screenshots on the Mac.
 - [ ] 9.7 `docs/WORKFLOW.md`: where Ask fits.
-- [ ] 9.8 `docs/MAC_SESSION.md`: everything only a Mac confirms, as each task adds it.
+- [~] 9.8 `docs/MAC_SESSION.md`: everything only a Mac confirms, as each task adds it.
 
 ## Phase 10. Release
 

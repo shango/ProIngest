@@ -27,6 +27,13 @@ dev = [
     "python-docx>=1.1",
 ]
 
+# Ask, the assistant (ASSISTANT_PLAN.md): macOS on Apple Silicon only, so the marker keeps
+# it off Windows, Intel Macs and Linux, where `uv sync --extra ask` installs nothing.
+# mlx-lm is pinned to the version the model file was checked with (plan section 3).
+ask = [
+    "mlx-lm==0.32.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
 [project.scripts]
 proingest = "proingest.__main__:main"
 
@@ -60,6 +67,9 @@ module = [
     "openpyxl.*",
     # PyInstaller ships no stubs; `build/bundle.py` uses two hook helpers.
     "PyInstaller.*",
+    # Ask's runtime, installed only on an Apple Silicon Mac (the `ask` extra).
+    "mlx.*",
+    "mlx_lm.*",
 ]
 ignore_missing_imports = true
 

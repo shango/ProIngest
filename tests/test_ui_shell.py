@@ -240,6 +240,19 @@ class TestTheApplication:
         assert folder.name == paths.APPLICATION_NAME
         assert folder.parent.name == "Logs"
 
+    def test_the_models_folder_is_in_the_app_data_folder(self, qt_app: QApplication) -> None:
+        assert paths.models_dir() == paths.app_data_dir() / paths.MODELS_FOLDER
+
+    def test_install_source_is_looked_for_past_the_user_s_own_folder(
+        self, qt_app: QApplication, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The pkg writes it as root, so never into the user's folder; only macOS has a pkg."""
+        assert paths.install_source_files() == [] or sys.platform == paths.MACOS_LOGS
+        monkeypatch.setattr(sys, "platform", paths.MACOS_LOGS)
+        files = paths.install_source_files()
+        assert all(f.name == paths.INSTALL_SOURCE for f in files)
+        assert paths.app_data_dir() / paths.INSTALL_SOURCE not in files
+
     def test_the_theme_is_loaded_and_is_not_empty(self) -> None:
         assert "QMainWindow" in ui_app.theme()
 
