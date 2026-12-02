@@ -45,6 +45,9 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   checked, recordings in `tests/ask_recordings/` replayed). It found QC-100's fix note cut short
   before its full-disk row; fix notes now have their own limit (`knowledge.NOTE_LIMIT`). 7.2, the
   real model file, is being made on the dev machine in `~/ProIngest-model`.
+- **2026-12-02, docs**: ARCHITECTURE (the package layout and an Ask section: two processes, tools
+  in the window's process, absent elsewhere) and WORKFLOW (where Ask fits). PACKAGING and Ben's
+  guide wait for phase 6. **Next: phase 0 on a Mac (V1 to V8), which unblocks phase 6.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -268,11 +271,13 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
 - [x] 9.1 CLAUDE.md: the Mac-only exception; `core/assistant/`; the model process.
 - [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-117 so far.
 - [ ] 9.3 `docs/PACKAGING.md`: the pkg, the model file, mlx in the bundle, the wheel target, size.
+  *Waits for phase 6: until then the plan is the record, and PACKAGING describes what ships.*
 - [x] 9.4 `docs/UI_SPEC.md`: the Ask tab, cards, Ask about this, the failed-run opening, Settings.
-- [ ] 9.5 `docs/ARCHITECTURE.md`: the model process and the loop.
+- [x] 9.5 `docs/ARCHITECTURE.md`: the model process and the loop.
 - [ ] 9.6 `docs/guide/install.md` and `reference.md`: Ben's install folder, the first-launch strip,
-  Ask; screenshots on the Mac.
-- [ ] 9.7 `docs/WORKFLOW.md`: where Ask fits.
+  Ask; screenshots on the Mac. *Waits for phase 6: guide pages describing Ask before a build
+  carries it would send Ben looking for a tab he does not have.*
+- [x] 9.7 `docs/WORKFLOW.md`: where Ask fits.
 - [~] 9.8 `docs/MAC_SESSION.md`: everything only a Mac confirms, as each task adds it.
 
 ## Phase 10. Release

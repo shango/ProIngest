@@ -73,6 +73,19 @@ behind it is `COLOR_AND_FORMAT.md` section 1 and `PRD.md`.
 color, it does not cut a stringout, and it does not decide anything creative. Everything it
 writes is either a deliverable named from the spec or a report about one.
 
+## Ask, on Ben's Mac (macOS only)
+
+**Ask** is an assistant inside ProIngest for Ben (`ASSISTANT_PLAN.md`; macOS on Apple Silicon only,
+OQ-111). It sits beside steps 16 to 26: after a scan Ben can ask what is wrong with a shot or a
+turnover and how to fix it in Resolve; after a run that failed, Ask speaks first, says what went
+wrong in one line and what to check. It reads the turnover, the batch and ProIngest's notes
+(`RESOLVE_FIXES.md`, `FAILED_RUNS.md`), and it may **suggest** a few changes that need no trip back
+to Resolve: a re-scan, a rename back to the CSV's `File Name`, a file set aside, a `Shot Type` cell,
+a shot code correction, a turnover folder's name. **Ben confirms each one**; nothing changes
+otherwise. It never edits an AMF, a CLF, the EDL, media, or anything in the delivery folder, and it
+decides nothing creative. A CSV edit is undone by Ben's next export unless he makes it in Resolve
+too, and Ask tells him so. Without its model, or on Windows, ProIngest is exactly as described above.
+
 ## The rules that hold it together
 
 1. **Color and the cut are both decided once, by Ben and the AD.** The shooters' stringout is a
