@@ -30,6 +30,11 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   OQ-114). **Phase 3 built**: `failed_run` (when Ask speaks first, grouped by cause) and the
   opening message. **Next: phase 4's `MlxBackend` (written on Linux, run on a Mac), then phase 5,
   the window.**
+- **2026-12-02, phase 4 written**: `mlx_backend` (the real model through mlx-lm 0.32.2, checked
+  against its source; the text handling, `split_turn` and `AnswerFilter`, tested on Linux) and
+  `process` (the model in a spawned child, offline, a crash reported as `ModelStopped`; tested on
+  Linux with scripted children). Neither has run the real model: MAC_SESSION has the check, OQ-115
+  the assumed token limits. **Next: 4.3, then phase 5, the window.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -175,14 +180,16 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 
 ## Phase 4. The model runtime (Mac; built on Linux, run on the Mac)
 
-- [ ] 4.1 **`MlxBackend`** (the only module importing `mlx` and `mlx_lm`): `load(folder)`; prompt
+- [~] 4.1 **`MlxBackend`** (the only module importing `mlx` and `mlx_lm`): `load(folder)`; prompt
   with `apply_chat_template(messages, tools=..., enable_thinking=...)`; `stream_generate` with
   `make_sampler` and `make_logits_processors` at the card's values (plan 3); tool calls cut between
   `tokenizer.tool_call_start` and `tool_call_end` and parsed with `tokenizer.tool_parser`; the token
-  counter for 1.8.
-- [ ] 4.2 **The model process**: spawn context, two queues, offline environment set before import,
+  counter for 1.8. *Written and its text handling tested on Linux; unrun on the real model until a
+  Mac (MAC_SESSION).*
+- [~] 4.2 **The model process**: spawn context, two queues, offline environment set before import,
   started on first use, stopped after the idle minutes and on close; a crash reported to the panel
-  as "Ask stopped" with the log line, the app unaffected.
+  as "Ask stopped" with the log line, the app unaffected. *`process.ProcessBackend`, tested on Linux;
+  the idle stop and "Ask stopped" are the window's (5.1).*
 - [ ] 4.3 **`--ask-selftest`** kept from 0.1 as a hidden command for support and for the smoke test.
 
 ## Phase 5. The window (Linux, with the scripted backend; checked on the Mac)
