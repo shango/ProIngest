@@ -569,11 +569,9 @@ Treat it as a working session with the editor rather than a delivery.
   `/Library/Application Support/ProIngest/install-source.json` (Qt's second `AppDataLocation`
   folder on macOS) and not the user's own `~/Library/Application Support/ProIngest`.
 - [ ] **Ask: the real model answers and calls a tool (2026-12-02, `core/assistant/mlx_backend.py`).**
-  With the `ask` extra installed and a model folder made by `build/model_pack.py` (or the Hugging
-  Face download at the pinned revision), in a Python shell:
-  `ProcessBackend(MlxFactory(Path(folder))).generate([{"role": "user", "content": "What is QC-012? Use fix_notes."}], [fix_notes_schema], print)`
-  with `fix_notes_schema` from
-  `[t.schema() for t in read_tools(Workspace(Batch())) if t.name == "fix_notes"][0]`. It prints no `<think>` or
-  `<tool_call>` text, and returns a `Turn` with one `ToolCall("fix_notes", {"rule_id": "QC-012"})`
-  and no error. Note the seconds to the first piece and the memory in Activity Monitor; quitting
-  the shell frees it.
+  With the `ask` extra installed (`uv sync --extra dev --extra ask`) and a model folder made by
+  `build/model_pack.py` (or the Hugging Face download at the pinned revision), run
+  `python -m proingest --ask-selftest <model folder>`. It ends `passed`: the answer streams with no
+  `<think>` or `<tool_call>` text in it, and the line `called fix_notes {'rule_id': 'QC-012'}` shows
+  the tool call parsed. Note the two times it prints and the memory in Activity Monitor while it
+  runs; it gives the memory back when it exits.

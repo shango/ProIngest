@@ -107,10 +107,16 @@ def main(argv: list[str] | None = None) -> int:
         "--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, type=_show_pattern, help=pattern_help
     )
 
+    # Support only, so hidden: the Ask model answering one question (core/assistant/selftest.py).
+    parser.add_argument("--ask-selftest", type=Path, metavar="MODEL_FOLDER", help=argparse.SUPPRESS)
+
     args = parser.parse_args(argv)
     # Console only: the log file lives in a folder `ui/paths.py` asks Qt for, and the
     # subcommands are the headless half that must not import PySide6 to print a table.
     logsetup.configure(level=logging.INFO if args.verbose else logging.WARNING)
+
+    if args.ask_selftest is not None:
+        return _ask_selftest(args.ask_selftest)
 
     refused = expiry.refusal() if args.command else None
     if refused is not None:
@@ -134,6 +140,17 @@ def main(argv: list[str] | None = None) -> int:
         return _qc(args.batch, args.delivery_root, args.out, args.show_pattern)
 
     return _launch_ui()
+
+
+def _ask_selftest(folder: Path) -> int:
+    from proingest.core.assistant import selftest
+    from proingest.core.assistant.process import MlxFactory, ProcessBackend
+
+    backend = ProcessBackend(MlxFactory(folder))
+    try:
+        return selftest.run(backend, sys.stdout)
+    finally:
+        backend.stop()
 
 
 def _launch_ui() -> int:
