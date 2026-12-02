@@ -249,7 +249,7 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
 
 - [x] 7.1 **`build/model_pack.py`**: download the two pinned revisions (plan 3), write the manifest,
   `LICENSE` and `NOTICE.txt`, pack stored Zip64 as `.proingest-model`, read it back and verify.
-  Tests on a tiny fake model. **2026-12-02**: built and tested on a tiny fake model; it checks each download against the checksum Hugging Face publishes and packs every file of the revision but `.gitattributes`. Not yet run for the real model (7.2).
+  Tests on a tiny fake model. **2026-12-02**: built and tested on a tiny fake model; it checks each download against the checksum Hugging Face publishes and packs every file of the revision but `.gitattributes`. Not yet run for the real model (7.2). **2026-12-03**: the first real run stopped on a dropped connection, which `http.client` reports as a short read rather than an error; `download` now resumes with Range requests.
 - [ ] 7.2 Make `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` and record its SHA-256 in the plan.
 
 ## Phase 8. The test set (Linux for the scoring, Mac for the model)

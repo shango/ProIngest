@@ -108,16 +108,42 @@ def fetch(repo: str, revision: str, remote: RemoteFile, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     temp = dest.with_name(dest.name + ".part")
     print(f"  downloading {remote.path} ({remote.size / 1e9:.2f} GB)")
-    try:
-        with _open(f"{HUB}/{repo}/resolve/{revision}/{remote.path}") as response, temp.open("wb") as out:
-            while block := response.read(8 << 20):
-                out.write(block)
-    except (OSError, http.client.HTTPException) as exc:
-        raise SystemExit(f"could not download {remote.path}: {exc}") from exc
+    download(f"{HUB}/{repo}/resolve/{revision}/{remote.path}", temp, remote.size)
     if not matches(temp, remote):
         temp.unlink()
         raise SystemExit(f"{remote.path} does not match the checksum Hugging Face publishes for it")
     os.replace(temp, dest)
+
+
+ATTEMPTS = 8
+"""Connections a file may take. Each one resumes where the last stopped."""
+
+
+def download(url: str, temp: Path, size: int) -> None:
+    """Fill `temp` to `size` bytes, resuming a partial file with a Range request.
+
+    A dropped connection does not always raise: `http.client` returns a short read without
+    `IncompleteRead` when the length was known ("it might break compatibility", its source
+    says), so the bytes on disk, not the absence of an error, say whether a file is whole.
+    """
+    problem = "the connection ended early"
+    for _ in range(ATTEMPTS):
+        have = temp.stat().st_size if temp.is_file() else 0
+        if have == size:
+            return
+        if have > size:
+            temp.unlink()
+            have = 0
+        try:
+            with _open(url, {"Range": f"bytes={have}-"} if have else {}) as response:
+                resumed = have > 0 and response.status == 206
+                with temp.open("ab" if resumed else "wb") as out:
+                    while block := response.read(8 << 20):
+                        out.write(block)
+        except (OSError, http.client.HTTPException) as exc:
+            problem = str(exc)
+    if (temp.stat().st_size if temp.is_file() else 0) != size:
+        raise SystemExit(f"could not download {url.rsplit('/', 1)[-1]}: {problem}")
 
 
 def sha256_of(path: Path) -> str:
@@ -161,8 +187,8 @@ def pack_folder(
     return final
 
 
-def _open(url: str) -> Any:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+def _open(url: str, headers: dict[str, str] | None = None) -> Any:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     return urllib.request.urlopen(request, timeout=TIMEOUT_S)
 
 

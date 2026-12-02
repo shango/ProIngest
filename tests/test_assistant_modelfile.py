@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import zipfile
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -188,3 +192,59 @@ def test_remove_model(tmp_path: Path) -> None:
     installed = modelfile.install_from(make_pack(tmp_path), models)
     modelfile.remove_model(installed)
     assert modelfile.installed_model(models) is None
+
+
+DATA = bytes(range(256)) * 400
+
+
+class Dropping(BaseHTTPRequestHandler):
+    """Serves DATA, honoring Range, and drops the first connection a third of the way in
+    while promising the whole length, as a dropped download looks to `http.client`."""
+
+    requests: ClassVar[list[str | None]] = []
+    ranges = True
+
+    def do_GET(self) -> None:
+        asked = self.headers.get("Range")
+        self.requests.append(asked)
+        start = int(asked.removeprefix("bytes=").rstrip("-")) if asked and self.ranges else 0
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Length", str(len(DATA) - start))
+        self.end_headers()
+        end = len(DATA) // 3 if len(self.requests) == 1 else len(DATA)
+        self.wfile.write(DATA[start:end])
+        self.close_connection = True
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server() -> Iterator[str]:
+    Dropping.requests = []
+    Dropping.ranges = True
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Dropping)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/model.safetensors"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_a_dropped_download_resumes_where_it_stopped(server: str, tmp_path: Path) -> None:
+    temp = tmp_path / "model.safetensors.part"
+    model_pack.download(server, temp, len(DATA))
+    assert temp.read_bytes() == DATA
+    assert Dropping.requests == [None, f"bytes={len(DATA) // 3}-"]
+
+
+def test_a_server_that_ignores_the_range_starts_the_file_again(server: str, tmp_path: Path) -> None:
+    Dropping.ranges = False
+    temp = tmp_path / "model.safetensors.part"
+    model_pack.download(server, temp, len(DATA))
+    assert temp.read_bytes() == DATA
+
+
+def test_a_download_that_never_completes_says_so(server: str, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match=r"could not download model\.safetensors"):
+        model_pack.download(server, tmp_path / "part", len(DATA) + 1)
