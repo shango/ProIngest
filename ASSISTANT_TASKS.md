@@ -23,6 +23,13 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   (the conversation), `prompt` (role, briefing, voice, rules); `ui/paths` models folder and
   install-source files; `build/model_pack.py` (7.1). CLAUDE.md has the Mac-only exception.
   **Next: phase 2 on Linux (fix notes, docs search, the read tools, proposals, the CSV writer).**
+- **2026-12-02, later still**: **phase 2 built** except 2.13 (the manual, Q9) and 2.14 (the
+  Resolve bridge, Q10): `knowledge` (fix notes, docs search), `tools` (the ten read tools),
+  `csvedit` (one cell, every other byte kept; checked on turnover161's real CSV), `actions`
+  (six propose tools, the closed list, apply with re-check, backup, atomic write, log line;
+  OQ-114). **Phase 3 built**: `failed_run` (when Ask speaks first, grouped by cause) and the
+  opening message. **Next: phase 4's `MlxBackend` (written on Linux, run on a Mac), then phase 5,
+  the window.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -116,38 +123,38 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 
 ## Phase 2. Tools and actions (Linux)
 
-- [ ] 2.1 **`fix_notes(rule_id)`**: parse `docs/RESOLVE_FIXES.md` and `docs/FAILED_RUNS.md` into
+- [x] 2.1 **`fix_notes(rule_id)`**: parse `docs/RESOLVE_FIXES.md` and `docs/FAILED_RUNS.md` into
   sections by rule ID (headings `#### QC-xxx` and `### QC-xxx`, and the shared steps R1 to R8 by
   name). Test: every rule in `fixit.ADVICE` and every QC-1xx in `docs/QC_RULES.md` has a section.
-  The two docs are bundled into the app (`bundle.datas`).
-- [ ] 2.2 **`findings`, `deliverables`**: from the batch, in the Issues dock's order and words.
-- [ ] 2.3 **`folder`**: one listing per turnover per conversation, cached; skips `proxy` as the scan
+  The two docs are bundled into the app (`bundle.datas`). **2026-12-02**: `knowledge.fix_notes`; every ADVICE rule, NO_PLATE, R1 to R8 and every live QC-1xx tested. Bundled on macOS (`bundle.ASK_DOCS`).
+- [x] 2.2 **`findings`, `deliverables`**: from the batch, in the Issues dock's order and words. **2026-12-02**: `tools.findings`, `tools.deliverables`; a test holds `findings` to the dock's order.
+- [x] 2.3 **`folder`**: one listing per turnover per conversation, cached; skips `proxy` as the scan
   does; names, sizes, kinds.
-- [ ] 2.4 **`csv_row`, `edl_events`, `color`**: through `metacsv`, the scan's session and the row's
-  resolved color; short text.
-- [ ] 2.5 **`probe`**: through `ffmpeg.probe_cached`, only for a file inside a turnover folder.
-- [ ] 2.6 **`run_log`**: the current log file from the last `Run started`; the `after the run:`
+- [x] 2.4 **`csv_row`, `edl_events`, `color`**: through `metacsv`, the scan's session and the row's
+  resolved color; short text. **2026-12-02**: `csv_row` reads with `metacsv.table` (every column, the empty ones left out).
+- [x] 2.5 **`probe`**: through `ffmpeg.probe_cached`, only for a file inside a turnover folder. **2026-12-02**: from the scan's `MediaInfo` on the rows, so no file is opened; there is no `probe_cached`.
+- [x] 2.6 **`run_log`**: the current log file from the last `Run started`; the `after the run:`
   lines, `Run finished`, and the `running:` line naming a failed file's source. Test on
-  `ProIngest-logs-20261110-1419.csv`'s shapes, rewritten as a fixture with no private paths.
-- [ ] 2.7 **Action proposals** (plan 6.3): `Proposal` data (kind, target, before, after, why,
+  `ProIngest-logs-20261110-1419.csv`'s shapes, rewritten as a fixture with no private paths. **2026-12-02**: tested on log lines written in the saved log's shapes, no private paths.
+- [x] 2.7 **Action proposals** (plan 6.3): `Proposal` data (kind, target, before, after, why,
   the note's Resolve step); `propose_*` tools that only return proposals; a whitelist check that
   refuses any kind or target outside plan 6.3. Tests for each refusal (an AMF, the delivery root,
-  outside the turnover folder, a column other than `Shot Type`).
-- [ ] 2.8 **Applying a file change**: backup to `<batch>_ask_backups/<time>/`, temp write, rename,
+  outside the turnover folder, a column other than `Shot Type`). **2026-12-02**: `actions.py`; the details assumed are OQ-114.
+- [x] 2.8 **Applying a file change**: backup to `<batch>_ask_backups/<time>/`, temp write, rename,
   log line `ask: ... (confirmed)`; re-check the target first (size and time, or the cell). One
   function per kind: shot code correction (through the batch, as the Shot Code cell does), CSV cell,
   rename, set aside (Q1), turnover folder rename (then the batch's folder updated as New Folder
-  Location does). Tests for each, and for a target changed since the proposal.
-- [ ] 2.9 **The CSV cell writer**: edits one cell of a UTF-16 LE CSV and keeps every other byte.
+  Location does). Tests for each, and for a target changed since the proposal. **2026-12-02**: `apply_file_change` for the CSV cell, a rename, set aside and the turnover folder rename; the shot code and app actions are the window's (5.5).
+- [x] 2.9 **The CSV cell writer**: edits one cell of a UTF-16 LE CSV and keeps every other byte.
   Test on a copy of turnover161's CSV: decode, edit `Shot Type` of one row, re-encode, and compare
-  every byte outside that cell; quoted and unquoted cells; a value that needs quoting.
-- [ ] 2.10 **App actions**: proposals for Re-scan (shot, turnover), Build Stringout, Run, Save Logs,
+  every byte outside that cell; quoted and unquoted cells; a value that needs quoting. **2026-12-02**: `csvedit.py`; also checked by hand on turnover161's real CSV (UTF-16 LE, LF, 18 quoted fields, 42 columns): every row's `Shot Type` edit changed only its own cell.
+- [x] 2.10 **App actions**: proposals for Re-scan (shot, turnover), Build Stringout, Run, Save Logs,
   open the Fix-it report, open in Finder. Core describes them; the window does them (5.5).
 
 - [x] 2.11 **The briefing** (plan 6.6): a short text built from `docs/WORKFLOW.md`'s three tables
   and Ben's role; a test that it names every step's actor and stays under a token budget. **2026-12-02**: written for the model in `prompt.BRIEFING`, tested against WORKFLOW.md's terms rather than parsed from it, because the page's dated notes and rule numbers must not reach Ben.
-- [ ] 2.12 **`docs(query)`**: bundled ProIngest docs split by heading, BM25 ranking, top passages
-  with their file and heading. Tests: known questions return the right section.
+- [x] 2.12 **`docs(query)`**: bundled ProIngest docs split by heading, BM25 ranking, top passages
+  with their file and heading. Tests: known questions return the right section. **2026-12-02**: `knowledge.search_docs`, BM25 in `knowledge.Index`.
 - [ ] 2.13 **`resolve_manual(query)`**: index a manual PDF by page on first launch (Q9; a PDF text
   library added to the `ask` extra), stored beside the model; the same ranking; passages with page
   numbers. Tests on a small generated PDF; on the Mac, the questions `RESOLVE_FIXES.md` answers
@@ -159,12 +166,12 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 
 ## Phase 3. Speaking first after a failed run (Linux)
 
-- [ ] 3.1 **`failed_run(batch, run_result) -> Summary | None`** (plan 6.4): the conditions listed
+- [x] 3.1 **`failed_run(batch, run_result) -> Summary | None`** (plan 6.4): the conditions listed
   there, grouped by cause (one cause, many files is one item); `None` for a clean or stopped run.
-  Tests on batches with each condition and with none.
-- [ ] 3.2 **The opening turn**: the summary and the relevant findings put into the first message so
+  Tests on batches with each condition and with none. **2026-12-02**: `failed_run.py`.
+- [x] 3.2 **The opening turn**: the summary and the relevant findings put into the first message so
   the model starts from facts; a scripted-backend test that the opening has the one-line
-  acknowledgement, then checks, then proposals.
+  acknowledgement, then checks, then proposals. **2026-12-02**: `failed_run.opening`; the scripted test covers the plumbing (opening, a fix note read, a card offered); its quality is phase 8's.
 
 ## Phase 4. The model runtime (Mac; built on Linux, run on the Mac)
 
@@ -231,7 +238,7 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 ## Phase 9. Docs (with the work, not after)
 
 - [x] 9.1 CLAUDE.md: the Mac-only exception; `core/assistant/`; the model process.
-- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-113 so far.
+- [~] 9.2 `docs/OPEN_QUESTIONS.md`: each assumption made while building, numbered from OQ-111. OQ-111 to OQ-113 so far. OQ-111 to OQ-114 so far.
 - [ ] 9.3 `docs/PACKAGING.md`: the pkg, the model file, mlx in the bundle, the wheel target, size.
 - [ ] 9.4 `docs/UI_SPEC.md`: the Ask tab, cards, Ask about this, the failed-run opening, Settings.
 - [ ] 9.5 `docs/ARCHITECTURE.md`: the model process and the loop.

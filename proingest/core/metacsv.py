@@ -198,6 +198,11 @@ def _known_type(value: str) -> tuple[str, ...] | None:
     return None
 
 
+def known_shot_type(value: str) -> bool:
+    """Whether the reader knows this `Shot Type`, for Ask to check a suggestion against."""
+    return _known_type(value) is not None
+
+
 def _shot(typed: str, show_pattern: str) -> str:
     """The `Shot` value, upper cased when that is the only way it reads as a shot code.
 

@@ -57,6 +57,19 @@ SHIPPED_PLATFORMS = (MACOS, WINDOWS)
 """Where a bundle is a product, with a pinned ffmpeg inside it. A Linux build is the spec
 check CI runs and nobody installs (`build/build.py`)."""
 
+ASK_DOCS = (
+    "RESOLVE_FIXES.md",
+    "FAILED_RUNS.md",
+    "WORKFLOW.md",
+    "guide/quickstart.md",
+    "guide/reference.md",
+    "guide/install.md",
+    "QC_RULES.md",
+    "NAMING_SPEC.md",
+)
+"""The pages Ask reads (`core/assistant/knowledge.SEARCHED`, a test keeps the two equal),
+shipped under `docs/` beside the package as in the repo. macOS only: Ask is (OQ-111)."""
+
 MINIMUM_MACOS = "12.0"
 """`LSMinimumSystemVersion`. PySide6 6.7's own floor, per PACKAGING.md."""
 
@@ -108,6 +121,7 @@ def datas(platform: str = sys.platform) -> list[tuple[str, str]]:
     - ffmpeg's licence and provenance, which ship beside the binaries or not at all.
     - The stringout's burn-in font and its OFL licence (`core/stringout.py`, 2026-09-25),
       read by path: without it every stringout fails QC-142, so it ships on every platform.
+    - Ask's docs, on macOS only (`ASK_DOCS`), read by path by `core/assistant/knowledge.py`.
     - The release date `build.py` stamps (`core/expiry.py`, 2026-10-05). Without it the
       app never expires, so it is listed whether or not it is there yet: PyInstaller
       then fails a build that forgot to write it.
@@ -124,6 +138,9 @@ def datas(platform: str = sys.platform) -> list[tuple[str, str]]:
     if platform in SHIPPED_PLATFORMS:
         for name in ("LICENSE.ffmpeg.txt", "PROVENANCE.md"):
             collected.append((str(REPO_ROOT / FFMPEG_DIR / name), str(FFMPEG_DIR)))
+    if platform == MACOS:
+        for name in ASK_DOCS:
+            collected.append((str(REPO_ROOT / "docs" / name), str((Path("docs") / name).parent)))
     return collected
 
 

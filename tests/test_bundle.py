@@ -21,6 +21,7 @@ import pytest
 from build import build, bundle, fetch_ffmpeg
 from proingest import __version__
 from proingest.core import expiry, ffmpeg, stringout
+from proingest.core.assistant import knowledge
 
 DARWIN = bundle.MACOS
 WINDOWS = bundle.WINDOWS
@@ -100,6 +101,17 @@ class TestDatas:
         (tmp_path / bundle.RELEASE_FILE).parent.mkdir(parents=True)
         written = build.stamp_release(date(2026, 10, 5))
         assert expiry.read_stamp(written) == expiry.Expiry(date(2026, 10, 5))
+
+    def test_ask_s_docs_ship_on_the_mac_only(self) -> None:
+        """Ask reads them by path from `docs/` beside the package, the repo's own layout."""
+        assert bundle.ASK_DOCS == knowledge.SEARCHED
+        mac = {(src, dest) for src, dest in bundle.datas(DARWIN) if "/docs/" in src.replace("\\", "/")}
+        for name in bundle.ASK_DOCS:
+            source = bundle.REPO_ROOT / "docs" / name
+            assert source.is_file()
+            assert (str(source), str((Path("docs") / name).parent)) in mac
+        assert knowledge.DOCS_DIR == bundle.REPO_ROOT / "docs"
+        assert not any("/docs/" in src.replace("\\", "/") for src in self.sources(WINDOWS))
 
     def test_opentimelineio_is_not_bundled(self) -> None:
         """Gone 2026-09-23: `clf.read_final_edl` reads the EDL, and nothing imports otio."""
