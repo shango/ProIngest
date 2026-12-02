@@ -475,7 +475,7 @@ Without Resolve: **yes, one CSV cell**, the clip's `Shot`.
 
 ## What this page does not cover yet
 
-- **A failed run.** The rules here are found at scan. A render that fails (QC-1xx, `docs/QC_RULES.md`)
-  needs its own notes, read alongside the run's log. That is the assistant's next source.
+- **A failed run.** The rules here are found at scan. A render, a check or a stringout that fails in
+  a run (QC-062, QC-1xx) is in `docs/FAILED_RUNS.md`, with how to read the run's log.
 - **The steps marked "not verified"**: R5's menu label, R8's Deliver settings, QC-022's ProRes, and
   QC-079's and QC-082's Resolve settings. Each wants checking in Ben's Resolve.
