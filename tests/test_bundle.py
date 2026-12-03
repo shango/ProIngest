@@ -162,6 +162,8 @@ class TestAsk:
 
     def test_the_modules_mlx_lm_loads_by_name_are_listed(self) -> None:
         assert "mlx_lm.models" in bundle.ASK_MODULES and "mlx_lm.tool_parsers" in bundle.ASK_MODULES
+        # mlx's extension imports `mlx._reprlib_fix` by name at start (phase 0, 2026-12-03).
+        assert "mlx" in bundle.ASK_MODULES
 
 
 class TestTheMetallibCheck:

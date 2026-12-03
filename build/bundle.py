@@ -72,6 +72,7 @@ ASK_DOCS = (
 shipped under `docs/` beside the package as in the repo. macOS only: Ask is (OQ-111)."""
 
 ASK_MODULES = (
+    "mlx",
     "mlx_lm.models",
     "mlx_lm.tool_parsers",
     "mlx_lm.chat_templates",
@@ -81,7 +82,12 @@ ASK_MODULES = (
 """mlx-lm's packages it imports by name at run time (`importlib.import_module` in its
 `utils.py` and `tokenizer_utils.py`, 0.32.2): the model's architecture from its
 `config.json`, the tool parser and chat template its tokenizer names. Import analysis
-cannot follow those, so every module in them is listed."""
+cannot follow those, so every module in them is listed.
+
+And all of `mlx`: its compiled `core` imports `mlx._reprlib_fix` when it starts, which no
+`import` statement shows. Without it the frozen app's `--ask-mlx-check` failed on the runner
+with "No module named 'mlx._reprlib_fix'" while the same check passed unfrozen (phase 0 run
+47112910258, 2026-12-03)."""
 
 MLX_LIB = Path("mlx") / "lib"
 """Where the mlx-metal wheel puts `libmlx.dylib` and `mlx.metallib`, side by side: mlx looks
