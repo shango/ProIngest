@@ -10,6 +10,8 @@ commit.
 
 **2026-12-02, Ask in ARCHITECTURE and WORKFLOW (same session).** ARCHITECTURE's package layout lists `core/assistant/`, `ui/ask.py`, `ui/ask_panel.py`, `build/model_pack.py` and `build/ask_eval.py`, and a new section says how Ask is put together (the loop on a worker thread, the model in a spawned offline process, tools in the window's process, cards through the window's methods, absent off a capable Mac). WORKFLOW says where Ask fits for Ben. PACKAGING and the user guide wait for packaging (phase 6), so Ben's guide does not describe a tab his build lacks.
 
+**2026-12-03, OQ-120 partly answered.** The user: "The input goes through Resolve; one CSV per sequence, so there will be one with a row for each plate inside EVAN1003 for example". ProIngest reads only the metadata CSV Ben exports from Resolve; one CSV goes in each `<show>/<shotcode>/` folder with a row per plate. Still open before building: whether the tracking tool is the manifest's tracker app and whether this replaces the manifest (5); columns, held plates and the name.
+
 **2026-12-03, version 0.5.60**, the Ask phase 0 test build for Ben's Mac (`docs/ASK_TEST_SESSION.md`), built by the `ask-phase0` branch's workflow.
 
 **2026-12-03, new deliverable noted: a plate metadata CSV in each delivery (OQ-120, open).** The user asked for a CSV per delivery, one row per plate, with the Resolve project's metadata (shooter, location, camera and so on), blank where a value is missing, read by the internal plate tracking tool, its columns expected to change. Recorded with what was checked and seven open questions in OQ-120; nothing built. It may change the JSON manifest planned for the tracker app on 2026-11-09.
