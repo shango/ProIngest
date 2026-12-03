@@ -305,8 +305,8 @@ Three layers, none of them trained into the model:
 
 A second user will work on an Intel Mac Pro 2019, where mlx does not run. The same model as a GGUF
 under llama.cpp could; its speed there is unmeasured. Research and what to measure:
-`docs/INTEL_MAC_RESEARCH.md` (OQ-119). Not part of this plan's build: Ben's Mac comes first (user,
-2026-12-03).
+`docs/INTEL_MAC_RESEARCH.md` (OQ-119). Not built: "We're only building for the Apple Silicon
+machine. That's ben's machine." (user, 2026-12-03).
 
 ### 6.7 Working in Resolve (optional, Resolve Studio only)
 

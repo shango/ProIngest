@@ -1,6 +1,7 @@
 # ProIngest and Ask on an Intel Mac Pro: research
 
-**Research only, 2026-12-03. Nothing here is built or decided.** The user: a second user, "Same as
+**Research only, 2026-12-03. Not to be built:** the user, the same day, "We're only building for
+the Apple Silicon machine. That's ben's machine." Kept for reference. The user: a second user, "Same as
 Ben", will work on an Intel Mac Pro, and asked "Can we accommodate that system with the same
 model?" Then: "Just research for now. First full build out and launch will be on Ben's system."
 So this waits until Ask has shipped on Ben's Mac (ASSISTANT_PLAN, ASSISTANT_TASKS). Open question
