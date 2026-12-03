@@ -67,6 +67,15 @@ jobs:
       - name: Smoke test the frozen app
         run: .venv/bin/python build/smoke_test.py "dist/ProIngest.app/Contents/MacOS/ProIngest"
 
+      - name: mlx in the environment, not frozen
+        # Beside the frozen check below: both failing is the runner (no Metal device to
+        # start on), the frozen one alone is the build.
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          .venv/bin/python -m proingest --ask-mlx-check | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: mlx in the frozen app (V1)
         # A GitHub runner may have no usable GPU, so a failure here is reported, not fatal:
         # Ben's Mac gives the answer that counts.

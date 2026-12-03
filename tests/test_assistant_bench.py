@@ -139,3 +139,16 @@ def test_the_mlx_check_says_what_failed_without_mlx(capsys: pytest.CaptureFixtur
         pytest.skip("mlx is installed here")
     assert main(["--ask-mlx-check"]) == 1
     assert capsys.readouterr().out.startswith("mlx check failed: ModuleNotFoundError")
+
+
+def test_the_mlx_check_says_the_cause() -> None:
+    try:
+        try:
+            raise RuntimeError("no Metal device")
+        except RuntimeError as inner:
+            raise ImportError("Encountered an error while initializing the extension.") from inner
+    except ImportError as exc:
+        said = bench._chain(exc)
+    assert said == (
+        "ImportError: Encountered an error while initializing the extension. <- RuntimeError: no Metal device"
+    )

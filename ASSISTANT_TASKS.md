@@ -60,6 +60,7 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   failing if the metallib is not beside `libmlx.dylib`) and a test pkg; hidden `--ask-mlx-check`
   and `--ask-bench` (`core/assistant/bench.py`). **Next: the user pushes `ask-phase0`, fills the
   Drive folder and sends Ben the sheet; then 0.6 writes the results in.**
+- **2026-12-03, the first phase 0 build**: dmg and pkg built, macOS 14 wheels, metallib in place, smoke test passed; `--ask-mlx-check` failed in the frozen app on the runner with mlx's bare ImportError. The check now prints the cause and also runs unfrozen. **Next: rerun, and hold Ben's dmg until it is understood.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 

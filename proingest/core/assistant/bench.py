@@ -198,8 +198,20 @@ def mlx_check(out: TextIO) -> int:
         import mlx.core as mx
 
         total = mx.sum(mx.arange(1000, stream=mx.gpu), stream=mx.gpu).item()
-    except Exception as exc:  # anything mlx raises is the answer, said in one line
-        out.write(f"mlx check failed: {type(exc).__name__}: {exc}\n")
+    except Exception as exc:  # anything mlx raises is the answer
+        out.write(f"mlx check failed: {_chain(exc)}\n")
         return 1
     out.write(f"mlx {mx.__version__} on {mx.default_device()}: the sum of 0 to 999 is {total}\n")
     return 0 if total == 499500 else 1
+
+
+def _chain(exc: BaseException) -> str:
+    """The error and what caused it. mlx's extension reports a failed start as a bare
+    ImportError ("Encountered an error while initializing the extension") whose cause holds
+    the reason, which is the part worth sending back."""
+    parts: list[str] = []
+    seen: BaseException | None = exc
+    while seen is not None and len(parts) < 5:
+        parts.append(f"{type(seen).__name__}: {seen}")
+        seen = seen.__cause__ or seen.__context__
+    return " <- ".join(parts)
