@@ -171,7 +171,7 @@ def check_mlx(app: Path) -> list[Path]:
         raise BuildError(f"Ask is bundled but no libmlx.dylib is in {app}")
     alone = [path for path in found if not (path.parent / bundle.METALLIB).exists()]
     if alone:
-        listed = ", ".join(str(path.relative_to(app)) for path in alone)
+        listed = ", ".join(path.relative_to(app).as_posix() for path in alone)
         raise BuildError(f"{bundle.METALLIB} is not beside {listed}: mlx would fail to load")
     return found
 
