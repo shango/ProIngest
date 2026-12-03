@@ -24,6 +24,7 @@ from proingest.core import (
     logsetup,
     naming,
     planner,
+    platecsv,
     qc,
     render,
     scan,
@@ -349,6 +350,13 @@ def _run(
         for result in turnover.qc:
             if result.rule_id in stringout.STRINGOUT_RULES:
                 print(f"  {result.severity.upper():7} {result.rule_id}  {result.message}")
+    # The default column list: the command line reads no app settings, as for the show pattern.
+    shots = platecsv.shots_to_write(batch, written, show_pattern)
+    for made_csv in platecsv.write(batch, root, shots, [], show_pattern):
+        if made_csv.path is not None:
+            print(f"  {made_csv.path.name:52} done")
+        else:
+            print(f"  {'ERROR':7} {platecsv.RULE}  {made_csv.shot_code}: {made_csv.problem}")
     try:
         batchfile.save(batch, batch_path)
     except OSError as exc:

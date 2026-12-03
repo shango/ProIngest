@@ -73,6 +73,7 @@ Under the delivery folder, one `<show>/<shot>/` folder per shot:
 | plates | 4K and HD EXR sequences, graded, frames numbered from 1001 |
 | references | 4K and HD H.264 mp4s, with the shot's audio |
 | audio | the wav, cut to the delivered range |
+| plate metadata | `<shot>_metadata_v01.csv`, a row per plate with its metadata from Resolve, for the plate tracker. A value nobody filled in is left empty |
 | reference stills | one 4K EXR each for the color chart, gray ball, mirror ball and size reference, graded like the plates if you graded them |
 
 And in `<show>/_reports/`: the **QC log** and the **shot tracker** spreadsheets, a **stringout**

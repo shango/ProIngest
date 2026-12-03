@@ -92,6 +92,7 @@ Tokens: `{shotcode}` `{elem}` `{kind}` `{res}` `{ver}` `{frame}` `{aux}` `{auxid
 | LDRI image | `{shotcode}_pl01_LDRI{idx}_v{ver}.{jpg\|jpeg\|png}` | `SECA0009_pl01_LDRI01_v01.jpg`. **Not written by the tool since 2026-10-30**, as the HDRI exr. The HDRI's name mirrored, with the source's own extension, lowercased (user, 2026-10-08). The tracker has no LDRI column. Read back as the HDRI exr is |
 | HDRI or LDRI pre-render | `{shotcode}_pl01_{HDRI\|LDRI}{idx}_v{ver}.mp4` | `SECA0009_pl01_HDRI02_v01.mp4` (user, 2026-10-27; the name assumed, OQ-88). The one HDRI or LDRI deliverable since 2026-10-30. `naming.hdri_prerender_mp4` |
 | Avid reference, measurement, recon | `{shotcode}_{avidRef\|meas\|recon}{idx}_v{ver}.{mp4\|jpg\|jpeg\|png}` | `INCA5002_avidRef01_v01.mp4`, `INCA5002_meas01_v01.mp4`, `INCA5002_recon02_v01.jpg`. No size tag (user, 2026-10-22 and 2026-10-27). `naming.as_is_file` |
+| plate metadata csv | `{shotcode}_metadata_v{ver}.csv` | `EVAN1003_metadata_v01.csv`. One per shot folder, a row per plate that landed (user, 2026-12-03; OQ-120). `{ver}` is the highest version among those plates, which is the version the run delivered into the folder. Counts toward the shot's version like every other name here. `naming.metadata_csv` |
 | aux still exr | `{shotcode}_{aux}_{auxidx}_4k_v{ver}.exr` | `MELT0001_colorChart_01_4k_v01.exr`. **No element segment** (shooters' spec, 2026-09-21): a reference still is keyed to the shot code |
 | stringout mp4 | `turnover{num:03}_{MM}_{DD}_{YY}_{shooter}_SO_v{ver}.mp4`, in `<show>/_reports/` | `turnover121_09_23_26_danielluckett_SO_v01.mp4`. Dated as the turnover folder, not the render; month, day and year are always two digits each (user, 2026-10-05; a folder's four digit year is written as its last two). A stringout written earlier with a four digit year still counts as a version. `naming.stringout_stem` (2026-09-25) |
 
@@ -138,6 +139,7 @@ the sheet does not go looking for the rule behind one of them.
       <shotcode>_<elem>_ref_4k_v01.mp4
       <shotcode>_<elem>_ref_HD_v01.mp4
       <shotcode>_<elem>_audio_v01.wav
+      <shotcode>_metadata_v01.csv             (the plates' metadata for the plate tracker, OQ-120)
       <shotcode>_colorChart_01_4k_v01.exr     (keyed to the shot code, not an element)
       <shotcode>_pl01_HDRI01_v01.mp4          (an HDRI's or an LDRI's pre-render; the EXR, JPG or
                                                PNG itself is Ben's to deliver since 2026-10-30)

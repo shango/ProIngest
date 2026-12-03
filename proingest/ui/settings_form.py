@@ -26,14 +26,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from proingest.core import color, exr, ffmpeg, logsetup, naming, qc
+from proingest.core import color, exr, ffmpeg, logsetup, naming, platecsv, qc
 from proingest.core.settings import AppSettings
 from proingest.ui import paths
 
-Kind = Literal["int", "text", "resolution", "lines", "folder", "readonly", "choice"]
+Kind = Literal["int", "text", "resolution", "lines", "list", "folder", "readonly", "choice"]
 """What a field is edited with. `lines` is a `key = value` per line block, which is how
-a small mapping is edited without a table widget and two buttons to maintain, and
-`choice` is a fixed list where a typo would otherwise mean an unreadable setting."""
+a small mapping is edited without a table widget and two buttons to maintain, `list` is
+one entry per line, in order, and `choice` is a fixed list where a typo would otherwise
+mean an unreadable setting."""
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ RULES = "Rules"
 COLOR = "Color"
 NAMING = "Naming"
 OUTPUT = "Output"
+METADATA_CSV = "Metadata CSV"
 ADVANCED = "Advanced"
 ASK = "Ask"
 
@@ -277,6 +279,24 @@ def _sections() -> tuple[Section, ...]:
             ),
         ),
         Section(
+            METADATA_CSV,
+            (
+                Field(
+                    "app.metadata_columns",
+                    "Columns",
+                    "list",
+                    "One column per line, in the order the file has them. A name is one of "
+                    f"ProIngest's own ({', '.join(platecsv.OWN_COLUMNS)}) or a column of the "
+                    "metadata CSV exported from Resolve, in any case. A value nobody filled in "
+                    "is left empty. Empty restores the default list.",
+                ),
+            ),
+            note=(
+                "Each shot folder a run delivers plates into gets a CSV with a row per plate, "
+                "for the plate tracker: SHOT_metadata_v01.csv. A change here reaches the next run."
+            ),
+        ),
+        Section(
             ADVANCED,
             (
                 Field(
@@ -334,6 +354,7 @@ def to_values(app: AppSettings, rules: qc.RuleSettings) -> dict[str, Any]:
         "app.ffmpeg_path": app.ffmpeg_path,
         "app.reference_crf": app.reference_crf,
         "app.exr_compression_level": app.exr_compression_level,
+        "app.metadata_columns": platecsv.columns_in_use(app.metadata_columns),
         "app.ask_idle_minutes": app.ask_idle_minutes,
         "app.ask_thinking": THINKING_CHOICES[app.ask_thinking],
         "rules.target_resolution": tuple(rules.target_resolution),
@@ -374,6 +395,10 @@ def apply_values(
     app.ffmpeg_path = str(values.get("app.ffmpeg_path", app.ffmpeg_path))
     app.reference_crf = int(values.get("app.reference_crf", app.reference_crf))
     app.exr_compression_level = int(values.get("app.exr_compression_level", app.exr_compression_level))
+    if "app.metadata_columns" in values:
+        listed = platecsv.columns_in_use(values["app.metadata_columns"])
+        # The default kept as empty, so a later default reaches this user (`metadata_columns`).
+        app.metadata_columns = [] if listed == list(platecsv.DEFAULT_COLUMNS) else listed
     app.ask_idle_minutes = int(values.get("app.ask_idle_minutes", app.ask_idle_minutes))
     if "app.ask_thinking" in values:
         app.ask_thinking = values["app.ask_thinking"] == THINKING_CHOICES[1]

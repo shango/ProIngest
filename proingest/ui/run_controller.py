@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QDeadlineTimer, QObject, QTimer, Signal
 
-from proingest.core import batchfile, clf, exports, planner, qc, render, stringout
+from proingest.core import batchfile, clf, exports, planner, platecsv, qc, render, stringout
 from proingest.core.models import Batch, Deliverable, InOut, QCResult, ShotRow, Turnover
 from proingest.core.planner import DeliverableJob
 from proingest.ui import settings_form
@@ -519,10 +519,11 @@ class RunController(QObject):
         # tracker can name it (OQ-38, 2026-09-25). A cancelled run leaves them as they were.
         touched = [] if self._stopped else turnovers_written(batch, written)
         pattern = settings_form.show_pattern_of(window.settings)
+        columns = list(window.settings.metadata_columns)
         window.run_strip.say(BUILDING_STRINGOUT if touched else WRITING_REPORTS)
         self._begin_building(bool(touched))
         self.background.run(
-            lambda: self._stringouts_then_reports(batch, touched, pattern),
+            lambda: self._stringouts_then_reports(batch, touched, pattern, written, columns),
             lambda result: self._reported(result, written),
         )
         window.update_state()
@@ -531,11 +532,19 @@ class RunController(QObject):
         self._finishing = building
         self._stop_build.clear()
 
-    def _stringouts_then_reports(self, batch: Batch, touched: list[Turnover], pattern: str) -> Path:
+    def _stringouts_then_reports(
+        self,
+        batch: Batch,
+        touched: list[Turnover],
+        pattern: str,
+        written: list[Deliverable],
+        columns: list[str],
+    ) -> Path:
         """Off the UI thread. A stringout that fails is QC-142 on its turnover, never a raise.
 
-        A Stop skips the stringouts left and still writes the reports, which are cheap
-        and are the record of what the run delivered.
+        A Stop skips the stringouts left and still writes the plate metadata CSVs and the
+        reports, which are cheap and are the record of what the run delivered. The CSVs
+        are written whatever stopped, for the plates that landed (QC-145 if one is not).
         """
         if batch.delivery_root is not None:
             if touched:
@@ -544,6 +553,8 @@ class RunController(QObject):
                 if self._stop_build.is_set():
                     break
                 self._build_one(batch, turnover, batch.delivery_root, pattern)
+            shots = platecsv.shots_to_write(batch, written, pattern)
+            platecsv.write(batch, batch.delivery_root, shots, columns, pattern)
         return self._write_reports(batch, pattern)
 
     def _build_one(self, batch: Batch, turnover: Turnover, root: Path, pattern: str) -> Deliverable | None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import sys
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import OpenEXR
 import pytest
 
 from proingest.__main__ import _ProgressPrinter, main
-from proingest.core import batchfile, expiry, exr, planner, qc, render
+from proingest.core import batchfile, expiry, exr, planner, platecsv, qc, render
 from proingest.core.models import Batch, QCResult
 from tests.fixtures import color as color_fixtures
 from tests.fixtures import media as fixtures
@@ -280,6 +281,12 @@ class TestRunCommand:
         assert (delivery / "User_Generated").is_dir() and (delivery / "User_Uploads").is_dir()
         assert "written" in out
         assert not list(shot.glob("*.part"))
+        # The plate metadata CSV (OQ-120), with the default columns and a row for the plate.
+        with (shot / "MELT0001_metadata_v01.csv").open(encoding="utf-8", newline="") as handle:
+            header, *rows = list(csv.reader(handle))
+        assert header == list(platecsv.DEFAULT_COLUMNS)
+        assert [row[:3] for row in rows] == [["MELT0001", "pl01", "v01"]]
+        assert "MELT0001_metadata_v01.csv" in out
 
     def test_a_run_writes_the_stringout_and_the_reports(self, tmp_path: Path) -> None:
         """Review, 2026-11-11: a finished CLI run wrote no stringout, QC log or tracker,

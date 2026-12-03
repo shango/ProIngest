@@ -3,7 +3,8 @@
 How to read a run that did not deliver everything: what ProIngest shows, where the log says why,
 and what to do for each kind of failure. The companion to `docs/RESOLVE_FIXES.md`, which covers
 what a scan finds; this page covers what a **run** finds: the delivery folder (QC-062), the files a
-run writes (QC-100 to QC-151) and the stringout (QC-142 to QC-144).
+run writes (QC-100 to QC-151), the stringout (QC-142 to QC-144) and the plate metadata CSV
+(QC-145).
 
 Written 2026-12-02 (user: "start on the failed run notes"), as the second source for the assistant
 that will talk Ben through a turnover (memory `llm-assistant-mac-only`). Every message quoted here
@@ -186,6 +187,20 @@ Without Resolve: **yes, for the folder name**: a folder rename, then New Folder 
   `docs/RESOLVE_FIXES.md`. `events <list> have nothing to show and are black` is an event no CSV row
   names: see QC-068 there.
 
+### QC-145. The plate metadata CSV was not written.
+
+Each shot folder a run delivers plates into gets `<shot>_metadata_vNN.csv`, a row per plate, for
+the plate tracker. A red dot on the shot's plates and `The plate metadata CSV <name> was not
+written: <reason>`. The plates themselves are delivered. The reason is the system's: a full disk,
+a dropped Google Drive mount, or a shot folder that cannot be written to. **Fix**: free the space
+or wait for Drive, then **Run** again: the next run that ends writes the file again without
+rendering the plates.
+
+An empty cell in the file is not a failure: it is a value the metadata CSV did not have. Fill it
+in Resolve, export the CSV again, and re-run the shot.
+
+Without Resolve: **yes**, nothing in the turnover causes it.
+
 ## What a rename or a CSV edit can fix
 
 | Failure | Fixed by |
@@ -195,6 +210,7 @@ Without Resolve: **yes, for the folder name**: a folder rename, then New Folder 
 | QC-142, the folder gives no number, date and shooter | Renaming the turnover folder, then New Folder Location |
 | QC-144, a missing media card | As QC-012: renaming a file back to the CSV's `File Name` |
 | QC-101 to QC-121, QC-151 | Nothing in the turnover; send the log |
+| QC-145 | Nothing in the turnover; free the space or wait for Drive, then Run |
 
 **No failed run is fixed by editing the CSV.** A CSV problem shows at scan, in the Fix-it report.
 

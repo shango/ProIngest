@@ -152,6 +152,11 @@ class AppSettings:
     than indexes, so reordering the sections does not silently collapse a different one.
     """
 
+    metadata_columns: list[str] = field(default_factory=list)
+    """The plate metadata CSV's columns, in order (`core/platecsv.py`, OQ-120). Empty means
+    `platecsv.DEFAULT_COLUMNS`, so a file saved before a default changed gets the new one,
+    as an empty show pattern does."""
+
     ask_idle_minutes: int = 10
     """Minutes Ask's model may sit unused before it is stopped and its memory given back
     to Resolve (ASSISTANT_PLAN section 7). macOS only, as Ask is."""
@@ -179,6 +184,7 @@ class AppSettings:
             "reference_crf": self.reference_crf,
             "exr_compression_level": self.exr_compression_level,
             "metadata_collapsed": list(self.metadata_collapsed),
+            "metadata_columns": list(self.metadata_columns),
             "ask_idle_minutes": self.ask_idle_minutes,
             "ask_thinking": self.ask_thinking,
         }
@@ -227,10 +233,17 @@ class AppSettings:
             reference_crf=read("reference_crf", int),
             exr_compression_level=read("exr_compression_level", int),
             metadata_collapsed=read("metadata_collapsed", lambda value: [str(item) for item in value]),
+            metadata_columns=read("metadata_columns", _strings),
             ask_idle_minutes=read("ask_idle_minutes", int),
             ask_thinking=read("ask_thinking", _boolean),
             unknown={key: value for key, value in data.items() if key not in known},
         )
+
+
+def _strings(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise TypeError("not a list")
+    return [str(item) for item in value]
 
 
 def _boolean(value: Any) -> bool:

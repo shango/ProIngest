@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from proingest.core import color, exr, ffmpeg, logsetup, naming, qc
+from proingest.core import color, exr, ffmpeg, logsetup, naming, platecsv, qc
 from proingest.core import settings as core_settings
 from proingest.core.settings import AppSettings
 from proingest.ui import settings_form
@@ -44,7 +44,7 @@ class TestTheForm:
 
     def test_it_offers_every_section_the_spec_lists(self) -> None:
         titles = [section.title for section in settings_form.sections()]
-        assert titles == ["General", "Rules", "Color", "Naming", "Output", "Advanced"]
+        assert titles == ["General", "Rules", "Color", "Naming", "Output", "Metadata CSV", "Advanced"]
 
     def test_the_sections_with_nothing_behind_them_say_so_and_are_disabled(self) -> None:
         """Disabled rather than absent, like the toolbar in M5.1: the shape is the spec."""
@@ -72,6 +72,18 @@ class TestTheForm:
         """There is no mode and no batch wide encoding (2026-09-12). OQ-39 dissolved."""
         keys = [f.key for s in settings_form.sections() for f in s.fields]
         assert not [key for key in keys if "encoding" in key]
+
+    def test_the_metadata_columns_show_the_default_and_keep_it_as_empty(self) -> None:
+        """An empty list is the default, so a later default reaches the user (OQ-120)."""
+        app = AppSettings()
+        values = settings_form.to_values(app, qc.RuleSettings())
+        assert values["app.metadata_columns"] == list(platecsv.DEFAULT_COLUMNS)
+        settings_form.apply_values(app, values)
+        assert app.metadata_columns == []
+        settings_form.apply_values(app, {"app.metadata_columns": ["Shot Code", " ISO ", "iso", ""]})
+        assert app.metadata_columns == ["Shot Code", "ISO"]
+        assert AppSettings.from_dict(app.to_dict()).metadata_columns == ["Shot Code", "ISO"]
+        assert AppSettings.from_dict({"metadata_columns": "ISO"}).metadata_columns == []
 
     def test_the_pinned_color_values_are_read_rather_than_copied(self) -> None:
         values = settings_form.readonly_values()

@@ -60,6 +60,9 @@ leaves the setting alone."""
 
 LINES_HEIGHT = 96
 
+LIST_HEIGHT = 240
+"""Tall enough to show a dozen columns of the metadata CSV list at once; it scrolls past that."""
+
 CHECKED_TEXT = ("app.show_pattern",)
 """Text fields whose value `settings_form.text_problem` checks as it is typed."""
 
@@ -249,6 +252,11 @@ class SettingsDialog(QDialog):
             block.setPlainText(_lines_of(dict(value or {})))
             block.setFixedHeight(LINES_HEIGHT)
             widget = block
+        elif field.kind == "list":
+            block = QPlainTextEdit(self)
+            block.setPlainText("\n".join(value or ()))
+            block.setFixedHeight(LIST_HEIGHT)
+            widget = block
         elif field.kind == "choice":
             box = QComboBox(self)
             box.addItems(field.options)
@@ -388,6 +396,8 @@ def _read(field: settings_form.Field, widget: QWidget) -> Any:
     if isinstance(widget, QComboBox):
         return widget.currentText()
     if isinstance(widget, QPlainTextEdit):
+        if field.kind == "list":
+            return [line.strip() for line in widget.toPlainText().splitlines() if line.strip()]
         return _map_of(widget.toPlainText())
     edit = widget if isinstance(widget, QLineEdit) else widget.findChild(QLineEdit)
     if edit is None:

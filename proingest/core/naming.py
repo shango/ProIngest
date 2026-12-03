@@ -335,6 +335,12 @@ def as_is_file(identity: ShotIdentity, version: int, suffix: str) -> str:
     return f"{shot_label(identity)}_{_ver(version)}{suffix.lower()}"
 
 
+def metadata_csv(shot_code: str, version: int) -> str:
+    """`EVAN1003_metadata_v01.csv`: the shot's plate metadata, a row per plate (OQ-120).
+    Keyed to the shot code, at the version its plates were delivered at."""
+    return f"{shot_code}_metadata_{_ver(version)}.csv"
+
+
 def hdri_prerender_mp4(identity: ShotIdentity, version: int) -> str:
     """`SECA0009_pl01_HDRI01_v01.mp4`: Ben's pre-render of an HDRI's or LDRI's timeline event,
     delivered beside the file it is named after (user, 2026-10-27)."""
@@ -475,6 +481,7 @@ OutputKind = Literal[
     "hdri",
     "hdri_ref",
     "avidref",
+    "metadata_csv",
 ]
 
 
@@ -528,6 +535,7 @@ def _output_patterns(show_pattern: str) -> list[tuple[OutputKind, re.Pattern[str
             "avidref",
             re.compile(rf"^{shot}_(?P<aux>{_AS_IS})(?P<auxidx>\d{{2}})_{v}\.(?P<ext>mp4|jpe?g|png)$"),
         ),
+        ("metadata_csv", re.compile(rf"^{shot}_metadata_{v}\.csv$")),
     ]
 
 

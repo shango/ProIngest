@@ -1676,6 +1676,22 @@ class TestRunningABatch:
 
         assert (tmp_path / "User_Generated").is_dir() and (tmp_path / "User_Uploads").is_dir()
 
+    def test_a_run_that_delivered_writes_the_plate_metadata_csv(
+        self, window: DrivenWindow, tmp_path: Path
+    ) -> None:
+        """OQ-120: in the shot folder, with the columns Settings lists."""
+        window.settings.metadata_columns = ["Shot Code", "Element", "Location"]
+        window.set_batch(ingested(batch(row(), delivery_root=tmp_path), tmp_path))
+        started = stub_runner(window)
+        window.action_run.trigger()
+        finish_run(window, done(started[0]), False)
+
+        written = tmp_path / "MELT" / "MELT0001" / "MELT0001_metadata_v01.csv"
+        assert written.read_text(encoding="utf-8").splitlines() == [
+            "Shot Code,Element,Location",
+            "MELT0001,pl01,",
+        ]
+
     def test_a_run_that_delivered_nothing_makes_no_user_folders(
         self, window: DrivenWindow, tmp_path: Path
     ) -> None:

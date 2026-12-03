@@ -48,6 +48,7 @@ proingest/
     render.py            # one job to one deliverable: written to its .part, verified there, renamed on
                          #   pass; the spawn process pool, progress, cancellation; apply_results
     exports.py           # openpyxl: the QC log (three sheets) and the shot tracker (one line per shot code)
+    platecsv.py          # the plate metadata CSV in each shot folder: columns from Settings, values from Resolve's CSV
     logsetup.py          # the rotating log file, and a worker process's log lines routed back into it
     assistant/           # Ask, macOS on Apple Silicon only (ASSISTANT_PLAN.md, OQ-111); imports anywhere
       modelfile.py       #   the .proingest-model file: manifest, install with SHA-256 checks, detect

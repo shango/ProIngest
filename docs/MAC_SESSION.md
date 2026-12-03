@@ -595,6 +595,7 @@ Treat it as a working session with the editor rather than a delivery.
   Copy the JSON files into `tests/ask_recordings/` and commit them, so CI replays them; record the
   pass counts and times in ASSISTANT_PLAN section 8 and choose the default for Think before
   answering (V10).
+- [ ] **The plate metadata CSV (2026-12-03, OQ-120, `core/platecsv.py`).** (1) Settings, Metadata CSV: the column list shows in full and scrolls, and an edit survives Apply and a relaunch. (2) Run a real turnover to the Drive delivery root: each shot folder has `<shot>_metadata_v01.csv`, a row per plate, and it opens in Numbers and in the plate tracking tool with the Resolve values filled and the rest empty. (3) In a test Resolve project, add a custom metadata field `Shooter`, import a shooters' CSV with that column, export the metadata CSV and check the column is in it. (4) Retake the guide's Settings screenshot (`build/screenshots.py`), which now has the section.
 - [ ] **Ask phase 0 on Ben's Mac (2026-12-03, ASSISTANT_TASKS 0.1 to 0.5).** Follow
   `docs/ASK_TEST_SESSION.md`: the test pkg from a Drive folder, the 0.5.60 dmg with Ask, the model
   read from that folder at first launch, and `--ask-mlx-check`, `--ask-selftest` and `--ask-bench`

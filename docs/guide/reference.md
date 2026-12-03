@@ -173,6 +173,7 @@ left alone, and **Re-scan** renders it again at the next version.
 | Color | read only: color comes from each clip's AMF |
 | Naming | the pattern shot codes are read with |
 | Output | the reference mp4's quality and the EXR compression |
+| Metadata CSV | the columns of each shot's plate metadata CSV, one per line, in order |
 | Advanced | how much is logged, and where the log file is |
 
 A change to a limit re-checks the open batch at once. Each batch keeps the limits it was made

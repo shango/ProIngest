@@ -293,6 +293,23 @@ def table(path: Path) -> tuple[list[str], list[list[str]]]:
     return header, [[cell.strip() for cell in row[:width]] + [""] * (width - len(row)) for row in records[1:]]
 
 
+def by_file_name(path: Path) -> dict[str, dict[str, str]]:
+    """Every row's values by its `File Name`, then by column name in lower case, the first
+    non-empty one where a name repeats (`_value`). For the plate metadata CSV (`platecsv`),
+    which writes whichever columns its list names. A repeated `File Name` keeps its first
+    row, as the scan does. Raises `MetaCsvError` as `table` does."""
+    header, rows = table(path)
+    names = {column.casefold() for column in header if column}
+    positions = {name: _columns(header, name) for name in names}
+    file_names = _columns(header, FILE_NAME_COLUMN)
+    found: dict[str, dict[str, str]] = {}
+    for row in rows:
+        key = _value(row, file_names)
+        if key and key not in found:
+            found[key] = {name: _value(row, at) for name, at in positions.items()}
+    return found
+
+
 def read(path: Path, show_pattern: str = naming.DEFAULT_SHOW_PATTERN) -> MetaCsv:
     """Read one metadata CSV.
 
