@@ -10,6 +10,8 @@ commit.
 
 **2026-12-02, Ask in ARCHITECTURE and WORKFLOW (same session).** ARCHITECTURE's package layout lists `core/assistant/`, `ui/ask.py`, `ui/ask_panel.py`, `build/model_pack.py` and `build/ask_eval.py`, and a new section says how Ask is put together (the loop on a worker thread, the model in a spawned offline process, tools in the window's process, cards through the window's methods, absent off a capable Mac). WORKFLOW says where Ask fits for Ben. PACKAGING and the user guide wait for packaging (phase 6), so Ben's guide does not describe a tab his build lacks.
 
+**2026-12-03, the third Ask phase 0 build passes (run 47122296785).** `ProIngest-0.5.61.dmg` and the test pkg built; `mlx 0.32.5 on Device(gpu, 0): the sum of 0 to 999 is 499500` both unfrozen and in the frozen app on the runner, so mlx loads frozen with its metallib (V1 on the runner; Ben's Mac is the answer that counts). Next: the user fills the Drive folder and sends Ben `docs/ASK_TEST_SESSION.md`.
+
 **2026-12-03, version 0.5.61**: Ben's test build, Ask and the plate metadata CSV together, so there is one build for him rather than two numbered 0.5.60. `docs/ASK_TEST_SESSION.md` says so; the `ask-phase0` branch follows `fixit-orange`.
 
 **2026-12-03, the second Ask phase 0 build found it (run 47112910258).** Unfrozen on the runner mlx ran on the GPU (`mlx 0.32.5 on Device(gpu, 0): the sum of 0 to 999 is 499500`); frozen it failed with `No module named 'mlx._reprlib_fix'`, a module mlx's compiled core imports by name (it is in the 0.32.5 wheel). So the runner is fine and the build was missing it: `bundle.ASK_MODULES` now collects all of `mlx`. Rebuild before Ben's session.

@@ -62,6 +62,7 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   Drive folder and sends Ben the sheet; then 0.6 writes the results in.**
 - **2026-12-03, the first phase 0 build**: dmg and pkg built, macOS 14 wheels, metallib in place, smoke test passed; `--ask-mlx-check` failed in the frozen app on the runner with mlx's bare ImportError. The check now prints the cause and also runs unfrozen. **Next: rerun, and hold Ben's dmg until it is understood.**
 - **2026-12-03, the cause**: frozen, `No module named 'mlx._reprlib_fix'` (imported by mlx's compiled core); unfrozen the runner's GPU ran it. All of `mlx` is collected now. **Next: the third build; its frozen check should pass on the runner, then Ben's session.**
+- **2026-12-03, the third build passes**: run 47122296785, 0.5.61 with Ask and the metadata CSV; mlx runs on the runner's GPU from the frozen app. **Next: Ben's session (`docs/ASK_TEST_SESSION.md`), then 0.6.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
