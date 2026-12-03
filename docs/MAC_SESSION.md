@@ -595,6 +595,10 @@ Treat it as a working session with the editor rather than a delivery.
   Copy the JSON files into `tests/ask_recordings/` and commit them, so CI replays them; record the
   pass counts and times in ASSISTANT_PLAN section 8 and choose the default for Think before
   answering (V10).
+- [ ] **Ask phase 0 on Ben's Mac (2026-12-03, ASSISTANT_TASKS 0.1 to 0.5).** Follow
+  `docs/ASK_TEST_SESSION.md`: the test pkg from a Drive folder, the 0.5.60 dmg with Ask, the model
+  read from that folder at first launch, and `--ask-mlx-check`, `--ask-selftest` and `--ask-bench`
+  with Resolve open. It settles V1 to V7; the results go into ASSISTANT_PLAN (task 0.6).
 - [ ] **The Resolve manual for Ask (2026-12-03, task 2.13).** Put
   `DaVinci_Resolve_21_Reference_Manual.pdf` (Blackmagic's download) beside the model file in the
   install folder, then launch. Within a few minutes the log says "the Resolve manual is indexed" and

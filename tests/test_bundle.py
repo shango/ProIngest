@@ -131,6 +131,74 @@ class TestHiddenImports:
         assert bundle.hidden_imports() == []
 
 
+class TestAsk:
+    """mlx goes in only where Ask can run, and its Metal library stays beside its dylib."""
+
+    def test_nothing_of_ask_is_bundled_off_a_mac(self) -> None:
+        for platform in ("linux", bundle.WINDOWS):
+            assert not bundle.ask_bundled(platform)
+            assert bundle.ask_binaries(platform) == [] and bundle.hidden_imports(platform) == []
+
+    def test_a_mac_without_the_ask_extra_bundles_none_of_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+        assert not bundle.ask_bundled(bundle.MACOS)
+
+    def test_the_dylibs_and_the_metallib_go_to_one_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib = tmp_path / "mlx" / "lib"
+        lib.mkdir(parents=True)
+        for name in ("libmlx.dylib", "libjaccl.dylib", bundle.METALLIB):
+            (lib / name).write_bytes(b"x")
+        spec = type("Spec", (), {"submodule_search_locations": [str(tmp_path / "mlx")]})()
+        monkeypatch.setattr("importlib.util.find_spec", lambda name: spec)
+        collected = bundle.ask_binaries(bundle.MACOS)
+        assert [Path(source).name for source, _ in collected] == [
+            "libjaccl.dylib",
+            "libmlx.dylib",
+            bundle.METALLIB,
+        ]
+        assert {target for _, target in collected} == {str(bundle.MLX_LIB)}
+
+    def test_the_modules_mlx_lm_loads_by_name_are_listed(self) -> None:
+        assert "mlx_lm.models" in bundle.ASK_MODULES and "mlx_lm.tool_parsers" in bundle.ASK_MODULES
+
+
+class TestTheMetallibCheck:
+    def app(self, tmp_path: Path, *folders: str, metallib: tuple[str, ...] = ()) -> Path:
+        app = tmp_path / "ProIngest.app"
+        for folder in folders:
+            (app / folder).mkdir(parents=True, exist_ok=True)
+            (app / folder / "libmlx.dylib").write_bytes(b"x")
+        for folder in metallib:
+            (app / folder).mkdir(parents=True, exist_ok=True)
+            (app / folder / bundle.METALLIB).write_bytes(b"x")
+        return app
+
+    def test_a_metallib_beside_each_dylib_passes(self, tmp_path: Path) -> None:
+        lib = "Contents/Frameworks/mlx/lib"
+        assert build.check_mlx(self.app(tmp_path, lib, metallib=(lib,))) == [
+            tmp_path / "ProIngest.app" / lib / "libmlx.dylib"
+        ]
+
+    def test_a_symlinked_metallib_counts(self, tmp_path: Path) -> None:
+        app = self.app(tmp_path, "Contents/Frameworks/mlx/lib", metallib=("Contents/Resources/mlx/lib",))
+        (app / "Contents/Frameworks/mlx/lib" / bundle.METALLIB).symlink_to(
+            app / "Contents/Resources/mlx/lib" / bundle.METALLIB
+        )
+        assert len(build.check_mlx(app)) == 1
+
+    def test_a_second_copy_without_one_stops_the_build(self, tmp_path: Path) -> None:
+        lib = "Contents/Frameworks/mlx/lib"
+        app = self.app(tmp_path, lib, "Contents/Frameworks", metallib=(lib,))
+        with pytest.raises(build.BuildError, match=r"not beside Contents/Frameworks/libmlx\.dylib"):
+            build.check_mlx(app)
+
+    def test_no_dylib_at_all_stops_the_build(self, tmp_path: Path) -> None:
+        with pytest.raises(build.BuildError, match=r"no libmlx\.dylib"):
+            build.check_mlx(self.app(tmp_path))
+
+
 class TestInfoPlist:
     def test_it_carries_the_identifier_and_the_version(self) -> None:
         plist = bundle.info_plist()

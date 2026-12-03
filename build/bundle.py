@@ -15,6 +15,7 @@ and modules reached by name at run time.
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,24 @@ ASK_DOCS = (
 )
 """The pages Ask reads (`core/assistant/knowledge.SEARCHED`, a test keeps the two equal),
 shipped under `docs/` beside the package as in the repo. macOS only: Ask is (OQ-111)."""
+
+ASK_MODULES = (
+    "mlx_lm.models",
+    "mlx_lm.tool_parsers",
+    "mlx_lm.chat_templates",
+    "mlx_lm.processors",
+    "mlx_lm.kernels",
+)
+"""mlx-lm's packages it imports by name at run time (`importlib.import_module` in its
+`utils.py` and `tokenizer_utils.py`, 0.32.2): the model's architecture from its
+`config.json`, the tool parser and chat template its tokenizer names. Import analysis
+cannot follow those, so every module in them is listed."""
+
+MLX_LIB = Path("mlx") / "lib"
+"""Where the mlx-metal wheel puts `libmlx.dylib` and `mlx.metallib`, side by side: mlx looks
+for its Metal library beside the dylib it was loaded from (plan V1)."""
+
+METALLIB = "mlx.metallib"
 
 MINIMUM_MACOS = "12.0"
 """`LSMinimumSystemVersion`. PySide6 6.7's own floor, per PACKAGING.md."""
@@ -160,16 +179,40 @@ def binaries(platform: str = sys.platform) -> list[tuple[str, str]]:
     """
     if platform not in SHIPPED_PLATFORMS:
         return []
-    return [(str(REPO_ROOT / FFMPEG_DIR / name), str(FFMPEG_DIR)) for name in ffmpeg_files(platform)]
+    ffmpeg = [(str(REPO_ROOT / FFMPEG_DIR / name), str(FFMPEG_DIR)) for name in ffmpeg_files(platform)]
+    return ffmpeg + ask_binaries(platform)
 
 
-def hidden_imports() -> list[str]:
+def ask_bundled(platform: str = sys.platform) -> bool:
+    """Ask's runtime goes in when the build environment has it: on a Mac after
+    `uv sync --extra ask`. Without it the app is built as before, Ask absent (A1)."""
+    return platform == MACOS and importlib.util.find_spec("mlx_lm") is not None
+
+
+def hidden_imports(platform: str = sys.platform) -> list[str]:
     """Modules reached by name at run time rather than by an `import` statement.
 
-    None since OpenTimelineIO went (2026-09-23): its adapters were the only ones.
-    Kept as the one place to list such a module if one comes back.
+    Only mlx-lm's (`ASK_MODULES`), when Ask is bundled. OpenTimelineIO's adapters were the
+    others, until it went on 2026-09-23.
     """
-    return []
+    if not ask_bundled(platform):
+        return []
+    from PyInstaller.utils.hooks import collect_submodules
+
+    return [name for package in ASK_MODULES for name in collect_submodules(package)]
+
+
+def ask_binaries(platform: str = sys.platform) -> list[tuple[str, str]]:
+    """mlx's dylibs and its Metal library, kept together in `mlx/lib` as the wheel lays them
+    out. The metallib is a binary here, not data, so it lands in the same folder as the
+    dylib rather than in `Resources`; `build.py` checks that it did."""
+    if not ask_bundled(platform):
+        return []
+    spec = importlib.util.find_spec("mlx")
+    assert spec is not None and spec.submodule_search_locations is not None
+    lib = Path(next(iter(spec.submodule_search_locations))) / "lib"
+    files = [*sorted(lib.glob("*.dylib")), lib / METALLIB]
+    return [(str(path), str(MLX_LIB)) for path in files]
 
 
 def excludes() -> list[str]:

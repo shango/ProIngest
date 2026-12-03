@@ -107,8 +107,11 @@ def main(argv: list[str] | None = None) -> int:
         "--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, type=_show_pattern, help=pattern_help
     )
 
-    # Support only, so hidden: the Ask model answering one question (core/assistant/selftest.py).
-    parser.add_argument("--ask-selftest", type=Path, metavar="MODEL_FOLDER", help=argparse.SUPPRESS)
+    # Support only, so hidden: the Ask model answering one question (core/assistant/selftest.py),
+    # and timed at two prompt sizes (core/assistant/bench.py). Without a folder, the installed model.
+    for flag in ("--ask-selftest", "--ask-bench"):
+        parser.add_argument(flag, nargs="?", const=INSTALLED, metavar="MODEL_FOLDER", help=argparse.SUPPRESS)
+    parser.add_argument("--ask-mlx-check", action="store_true", help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
     # Console only: the log file lives in a folder `ui/paths.py` asks Qt for, and the
@@ -117,6 +120,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.ask_selftest is not None:
         return _ask_selftest(args.ask_selftest)
+    if args.ask_bench is not None:
+        return _ask_bench(args.ask_bench)
+    if args.ask_mlx_check:
+        from proingest.core.assistant import bench
+
+        return bench.mlx_check(sys.stdout)
 
     refused = expiry.refusal() if args.command else None
     if refused is not None:
@@ -142,15 +151,49 @@ def main(argv: list[str] | None = None) -> int:
     return _launch_ui()
 
 
-def _ask_selftest(folder: Path) -> int:
+INSTALLED = ""
+"""`--ask-selftest` or `--ask-bench` given no folder: the model Settings installed."""
+
+
+def _model_folder(given: str) -> Path | None:
+    if given != INSTALLED:
+        return Path(given)
+    from PySide6.QtCore import QCoreApplication
+
+    from proingest.core.assistant import modelfile
+    from proingest.ui import paths
+
+    # The app data folder is named from the application name, as `ui/app.py` sets it.
+    QCoreApplication.setApplicationName(paths.APPLICATION_NAME)
+    model = modelfile.installed_model(paths.models_dir())
+    if model is None:
+        print(f"No model is installed in {paths.models_dir()}. Give its folder.", file=sys.stderr)
+        return None
+    return model.folder
+
+
+def _ask_selftest(given: str) -> int:
     from proingest.core.assistant import selftest
     from proingest.core.assistant.process import MlxFactory, ProcessBackend
 
+    folder = _model_folder(given)
+    if folder is None:
+        return 1
     backend = ProcessBackend(MlxFactory(folder))
     try:
         return selftest.run(backend, sys.stdout)
     finally:
         backend.stop()
+
+
+def _ask_bench(given: str) -> int:
+    from proingest.core.assistant import bench
+
+    folder = _model_folder(given)
+    if folder is None:
+        return 1
+    bench.mlx_run(folder, sys.stdout)
+    return 0
 
 
 def _launch_ui() -> int:

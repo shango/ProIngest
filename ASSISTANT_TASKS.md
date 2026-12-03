@@ -55,6 +55,11 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   download for 7.2 now resumes a dropped connection (`model_pack.download`).
 - **2026-12-03, task 7.2, the model file**: `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` made
   and verified (plan 5.2 has its SHA-256). It has not met mlx yet: that is the Mac's selftest.
+- **2026-12-03, phase 0 prepared** as one session on Ben's Mac (`docs/ASK_TEST_SESSION.md`):
+  the `ask-phase0` workflow builds 0.5.60 with Ask (mlx's dylibs and metallib bundled, the build
+  failing if the metallib is not beside `libmlx.dylib`) and a test pkg; hidden `--ask-mlx-check`
+  and `--ask-bench` (`core/assistant/bench.py`). **Next: the user pushes `ask-phase0`, fills the
+  Drive folder and sends Ben the sheet; then 0.6 writes the results in.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -86,6 +91,14 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 - [~] Q10. Resolve Studio or free, and which version.
 
 ## Phase 0. Checks on a Mac (settle plan 4 before building on it)
+
+Prepared as one session on Ben's Mac (2026-12-03): `docs/ASK_TEST_SESSION.md` is the sheet,
+`.github/workflows/ask-phase0.yml` builds what it uses on a push to the `ask-phase0` branch (the
+app with Ask and the hidden `--ask-mlx-check`, `--ask-selftest`, `--ask-bench`; and the test pkg,
+`build/pkg_test.sh`). Ben has used ProIngest on that Mac for weeks with Drive access and installs
+each dmg with the guide's `xattr` line, so the session asks nothing new of him but the pkg. It
+opens the pkg from a Google Drive folder only, the route the real install takes; `~/Downloads`
+and a USB stick (0.3) and the plist key (0.4) wait unless the Drive route fails.
 
 - [ ] 0.1 **V1+V8, mlx frozen.** A throwaway branch: add `mlx-lm` to the Mac build, a hidden
   `--ask-selftest <model folder>` that loads the model and answers one prompt, build with

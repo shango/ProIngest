@@ -1,0 +1,98 @@
+# Ask, phase 0 (ASSISTANT_TASKS.md 0.1 to 0.3): the builds Ben's Mac tests before the real
+# packaging (phase 6) is written. Kept out of ci.yml so the release build stays as it is.
+# Runs on a push to the `ask-phase0` branch, or by hand.
+name: Ask phase 0
+
+on:
+  push:
+    branches: [ask-phase0]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  app:
+    name: The app with Ask (0.1, 0.2)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache the pinned ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: proingest/resources/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('build/ffmpeg.lock.json') }}
+
+      - name: Fetch the pinned ffmpeg
+        run: python3 build/fetch_ffmpeg.py
+
+      - name: Put the bundled ffmpeg on PATH
+        run: echo "$GITHUB_WORKSPACE/proingest/resources/ffmpeg" >> "$GITHUB_PATH"
+
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          cache-dependency-glob: "uv.lock"
+
+      - name: Create the environment, with Ask, for macOS 14 and later (V2)
+        # The runner is macOS 26 and mlx publishes a macOS 26 wheel, which would not load
+        # on Ben's macOS 15. `--python-platform` with a deployment target picks the 14 wheel
+        # (uv's docs: "When targeting macOS (Darwin), the default minimum version is 13.0.
+        # Use MACOSX_DEPLOYMENT_TARGET to specify a different minimum version").
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          uv sync --frozen --extra dev --extra ask --python ${{ env.PYTHON_VERSION }} \
+            --python-platform aarch64-apple-darwin
+          echo "mlx wheels installed:"
+          grep -h '^Tag:' .venv/lib/python*/site-packages/mlx*.dist-info/WHEEL
+
+      - name: Build the app and the dmg
+        shell: bash
+        run: |
+          .venv/bin/python build/build.py | tee "$RUNNER_TEMP/build.log"
+          {
+            echo '### ProIngest with Ask'
+            echo '```'
+            grep -h '^Tag:' .venv/lib/python*/site-packages/mlx*.dist-info/WHEEL
+            grep '^Ask:' "$RUNNER_TEMP/build.log" || true
+            tail -n 6 "$RUNNER_TEMP/build.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test the frozen app
+        run: .venv/bin/python build/smoke_test.py "dist/ProIngest.app/Contents/MacOS/ProIngest"
+
+      - name: mlx in the frozen app (V1)
+        # A GitHub runner may have no usable GPU, so a failure here is reported, not fatal:
+        # Ben's Mac gives the answer that counts.
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          dist/ProIngest.app/Contents/MacOS/ProIngest --ask-mlx-check | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the disk image
+        uses: actions/upload-artifact@v7
+        with:
+          name: ProIngest-macos-arm64-ask-test
+          path: dist/ProIngest-*.dmg
+          if-no-files-found: error
+
+  pkg:
+    name: A test installer (0.3)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build an unsigned test pkg
+        run: bash build/pkg_test.sh dist
+      - name: Upload it
+        uses: actions/upload-artifact@v7
+        with:
+          name: ProIngest-pkg-test
+          path: dist/ProIngest-Install-Test.pkg
+          if-no-files-found: error

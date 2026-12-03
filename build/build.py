@@ -158,6 +158,24 @@ def run_pyinstaller(clean: bool) -> None:
         raise BuildError(f"PyInstaller exited {result.returncode}")
 
 
+def check_mlx(app: Path) -> list[Path]:
+    """Every `libmlx.dylib` in the app has `mlx.metallib` beside it (plan V1, task 0.1).
+
+    mlx looks for its Metal library next to the dylib it was loaded from; without it the
+    first GPU operation fails, which on Ben's Mac is Ask failing to load. PyInstaller may
+    also collect the dylib a second time where `mlx/core`'s rpath leads, so each copy is
+    checked. Returns the dylibs found.
+    """
+    found = sorted(path for path in app.rglob("libmlx.dylib") if not path.is_symlink())
+    if not found:
+        raise BuildError(f"Ask is bundled but no libmlx.dylib is in {app}")
+    alone = [path for path in found if not (path.parent / bundle.METALLIB).exists()]
+    if alone:
+        listed = ", ".join(str(path.relative_to(app)) for path in alone)
+        raise BuildError(f"{bundle.METALLIB} is not beside {listed}: mlx would fail to load")
+    return found
+
+
 def build_dmg(version: str) -> Path:
     """A compressed disk image with an Applications symlink beside the app.
 
@@ -269,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
             shutil.rmtree(DIST_DIR, ignore_errors=True)
         print(f"release date stamped: {stamp_release().read_text(encoding='utf-8').strip()}")
         run_pyinstaller(args.clean)
+        if bundle.ask_bundled():
+            for dylib in check_mlx(app_dir()):
+                print(f"Ask: {dylib.relative_to(app_dir())} has {bundle.METALLIB} beside it")
         image = None if args.no_installer else build_installer(version)
     except BuildError as exc:
         print(f"error: {exc}", file=sys.stderr)
