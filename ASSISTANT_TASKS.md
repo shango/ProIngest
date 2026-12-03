@@ -53,6 +53,8 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   Linux with the real Reference Manual, which also showed R8 in `RESOLVE_FIXES.md` citing the Photo
   page's export (fixed: Add to Render Queue, then Start Render, pages 4212 to 4213). The model
   download for 7.2 now resumes a dropped connection (`model_pack.download`).
+- **2026-12-03, task 7.2, the model file**: `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` made
+  and verified (plan 5.2 has its SHA-256). It has not met mlx yet: that is the Mac's selftest.
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -262,7 +264,9 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
 - [x] 7.1 **`build/model_pack.py`**: download the two pinned revisions (plan 3), write the manifest,
   `LICENSE` and `NOTICE.txt`, pack stored Zip64 as `.proingest-model`, read it back and verify.
   Tests on a tiny fake model. **2026-12-02**: built and tested on a tiny fake model; it checks each download against the checksum Hugging Face publishes and packs every file of the revision but `.gitattributes`. Not yet run for the real model (7.2). **2026-12-03**: the first real run stopped on a dropped connection, which `http.client` reports as a short read rather than an error; `download` now resumes with Range requests.
-- [ ] 7.2 Make `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` and record its SHA-256 in the plan.
+- [x] 7.2 Make `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` and record its SHA-256 in the plan.
+  **2026-12-03**: made on the dev machine in `~/ProIngest-model`, 20.43 GB, SHA-256 `50dc0ba0ef5f80bd...`
+  (whole in plan 5.2); read back through the app's installer before it was renamed into place.
 
 ## Phase 8. The test set (Linux for the scoring, Mac for the model)
 

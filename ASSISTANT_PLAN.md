@@ -160,6 +160,10 @@ Safari does not unzip it on download and so the app can find it by name. Inside:
 Made once per model by `build/model_pack.py`, by a developer, not in CI (20 GB): it downloads the
 pinned revisions, writes the manifest and the file, and verifies it by reading it back.
 
+**Made 2026-12-03** (task 7.2): `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model`, 20,429,185,257 bytes,
+SHA-256 `50dc0ba0ef5f80bd0ea11be5d91422c62d9d3ef3e24af11e01809d023b8d65ca`. Kept on the dev machine in
+`~/ProIngest-model`; never committed. The hash checks a copy handed over (`shasum -a 256` on a Mac).
+
 ### 5.3 The installer
 
 The Mac package becomes a **`.pkg`** (`pkgbuild` and `productbuild`, both part of macOS, so the CI
