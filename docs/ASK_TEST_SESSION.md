@@ -5,9 +5,11 @@ answers what only his Mac can: whether the model runs inside the app (V1, V2), w
 installer opened from Drive can see (V3 to V5), whether the app can read the model from his
 Drive folder (V6), and how fast and how heavy Ask is beside Resolve (V7).
 
-The test build is 0.5.61: ProIngest 0.5.59 plus Ask and the plate metadata CSV (OQ-120; a
-`<shot>_metadata_v01.csv` in each shot folder a run delivers plates into), so it can stay as
-Ben's everyday ProIngest afterwards. Keep the 0.5.59 dmg in case.
+The test build is 0.5.62: ProIngest 0.5.59 plus Ask, the plate metadata CSV (OQ-120; a
+`<shot>_metadata_v01.csv` in each shot folder a run delivers plates into), and the color facts
+Ask reads (ASSISTANT_TASKS phase 11: what each grade does, frame 1001 of each plate described,
+`inspect_frame`, the qc ingest log's Color column), so it can stay as Ben's everyday ProIngest
+afterwards. Keep the 0.5.59 dmg in case.
 
 ## Before: you, about 30 minutes plus the upload
 
@@ -19,7 +21,7 @@ Ben's everyday ProIngest afterwards. Keep the 0.5.59 dmg in case.
    ```
 
 2. Make one folder in Google Drive, **ProIngest Ask test**, and put four files in it:
-   - `ProIngest-0.5.61.dmg` (from the download)
+   - `ProIngest-0.5.62.dmg` (from the download)
    - `ProIngest-Install-Test.pkg` (from the download)
    - `Qwen3.6-35B-A3B-4bit-38740b8.proingest-model` (20.4 GB, from `~/ProIngest-model` on the
      dev machine; SHA-256 in ASSISTANT_PLAN 5.2)
@@ -37,7 +39,7 @@ stops it, take a screenshot of the message, then try System Settings, Privacy & 
 an **Open Anyway** button may appear; screenshot that too. Go through the installer. It installs
 a small test app only; it does not touch ProIngest.
 
-**2. The new ProIngest.** Install **ProIngest-0.5.61.dmg** the way you always do (the guide's
+**2. The new ProIngest.** Install **ProIngest-0.5.62.dmg** the way you always do (the guide's
 install page, including the Terminal line).
 
 **3. Open ProIngest.** A strip at the bottom should say **Setting up Ask** and count up to about
