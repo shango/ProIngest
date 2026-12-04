@@ -63,6 +63,14 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
 - **2026-12-03, the first phase 0 build**: dmg and pkg built, macOS 14 wheels, metallib in place, smoke test passed; `--ask-mlx-check` failed in the frozen app on the runner with mlx's bare ImportError. The check now prints the cause and also runs unfrozen. **Next: rerun, and hold Ben's dmg until it is understood.**
 - **2026-12-03, the cause**: frozen, `No module named 'mlx._reprlib_fix'` (imported by mlx's compiled core); unfrozen the runner's GPU ran it. All of `mlx` is collected now. **Next: the third build; its frozen check should pass on the runner, then Ben's session.**
 - **2026-12-03, the third build passes**: run 47122296785, 0.5.61 with Ask and the metadata CSV; mlx runs on the runner's GPU from the frozen app. **Next: Ben's session (`docs/ASK_TEST_SESSION.md`), then 0.6.**
+- **2026-12-03, color facts planned** (plan 6.8, phase 11), after turnover170 was reported
+  delivered with wrong colors. The user: ProIngest records as much as it can about each clip's
+  color at scan and run, Ask reads it, and only as a last resort Ask has Ben export one frame and
+  inspects it; nothing is added to Ben's normal export. turnover170's cause is still open
+  (OQ-121): the CLFs Resolve exported do not reproduce Ben's two-node grade. Nothing built.
+  **Next: Q11, then phase 11 on Linux; Ben's session is unaffected.**
+- **2026-12-04**: Q11 answered yes; the plan committed. The user: build phase 11, then a build for
+  Ben (the model is already in his Drive folder). **Next: 11.1.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -92,6 +100,7 @@ the plan and use your judgement"). Each is easy to change; Q10 alone blocks some
 - [~] Q8. Drive or USB for the install folder.
 - [~] Q9. The Resolve manual's PDF in the install folder, or cite our notes' pages only.
 - [~] Q10. Resolve Studio or free, and which version.
+- [x] Q11. The color facts as a column in the qc ingest log too (plan 6.8). Yes (user, 2026-12-04).
 
 ## Phase 0. Checks on a Mac (settle plan 4 before building on it)
 
@@ -311,6 +320,47 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
   carries it would send Ben looking for a tab he does not have.*
 - [x] 9.7 `docs/WORKFLOW.md`: where Ask fits.
 - [~] 9.8 `docs/MAC_SESSION.md`: everything only a Mac confirms, as each task adds it.
+
+## Phase 11. Color facts and inspecting a frame (plan 6.8)
+
+Everything but the V items is Linux. The facts are core and gathered on every platform; only Ask,
+which reads them, is Mac only. Real media for 11.2 stay untracked (`Test_Media`, turnover170).
+
+- [ ] 11.1 **`core/colorfacts.py`** (Qt-free): the grade's effect from a fixed set of gray steps and
+  a few colors run through a `ShotColor`'s looks in ACEScct, against the same values ungraded:
+  contrast, brightness, warm or cool, each with its size, and the words for them. Tests with
+  synthetic CLFs (identity, a known contrast, a known warm shift) and a CDL.
+- [ ] 11.2 **Check the words against real frames** before anything relies on them: turnover170's
+  C2153 CLFs must come out about x1.19 and warmer, C2103's about x1.17 (both measured on the frame,
+  plan 6.8). If they do not, the scan's summary is dropped and only the run's measurement is kept.
+  By hand on Linux; the numbers recorded here.
+- [ ] 11.3 **Scan**: the effect and the grade's shape (CLF node count and numbers, or a CDL) on
+  `Grade`, additive. Tests: a batch file round trip; an older batch with neither.
+- [ ] 11.4 **Run**: picture facts on `Deliverable`, additive, for a plate and a graded still: frame
+  1001 delivered (brightness at 10, 50 and 90%, warm or cool, clipped share) and the grade's effect
+  measured on it. Taken from a downsampled copy before `graded.apply`, which works in place
+  (`_render_sequence`; `_render_still` for a still). Tests with synthetic media: values against a
+  direct computation, carried by a pickled `Deliverable`, none for an ungraded clip.
+- [ ] 11.5 **Ask reads them**: `color` and `deliverables` gain a few lines a clip; the prompt says to
+  suggest a frame export only when those leave the question open. Tests of the words and the
+  line count.
+- [ ] 11.6 **Cost**: the extra time a 4K plate's run takes, measured on a synthetic plate and
+  recorded; a few seconds at most, or the copy is made smaller.
+- [ ] 11.7 **`inspect_frame(shot, file)`**: the frame from the EXR's `timeCode` through the row's
+  Resolve start timecode and in frame, else a number in the name; an EXR through OpenEXR, a PNG,
+  TIFF, JPEG or DPX through `core/ffmpeg.py`; compared at HD with the delivered frame and with the
+  ungraded source in ACEScct; the answer in words (same, level only, a different grade and which
+  way, not the same picture). Tests with a synthetic plate against itself, a brighter copy, a
+  contrast change, another picture, and a file with no timecode and no number.
+- [ ] 11.8 **Ben's export steps** for Ask: a section in `docs/RESOLVE_FIXES.md` that `fix_notes`
+  returns, from the manual's pages; Ask does not give it until V16 and V17 are settled on a Mac.
+- [ ] 11.9 **Q11, yes**: the `Color` column in the qc ingest log (`core/exports.py`).
+- [ ] 11.10 **Docs**: OQ-121 (turnover170's open cause, plan 6.8's findings) and an OQ for the
+  assumptions (the words' thresholds, frame 1001 only, comparing at HD, the 2/255 "same");
+  `docs/COLOR_AND_FORMAT.md` (where each fact is measured); `docs/ARCHITECTURE.md`
+  (`colorfacts`); `docs/MAC_SESSION.md` (V16 to V18); PROGRESS.md.
+- [ ] 11.11 **Mac**: V16 and V17 (what Ben can export), then V18 (turnover170's deciding test),
+  outside Ben's routine.
 
 ## Phase 10. Release
 

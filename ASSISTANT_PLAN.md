@@ -128,6 +128,9 @@ the fallback already designed so a failure changes a step, not the plan.
 | V14 | Which clip property is the ACES input transform, and whether the API sets it; how to tell the open project is the turnover's | API calls on a test project | Read-only for color; Ask asks Ben to confirm the project |
 | V15 | The manual's text may be indexed from a PDF in the install folder (Q9) | The user | Ship no manual text; Ask cites the pages `RESOLVE_FIXES.md` already gives |
 | V10 | Answer quality on real turnovers | The test set, section 8 | Thinking on; tighter tools; Gemma 4 26B-A4B as the alternative |
+| V16 | A one-frame EXR render from the Deliver page, with Ben's usual settings, carries the grade, the output transform and the source `timeCode` his `SHOT3008_correct` render had (6.8) | One frame rendered on a Mac and read by `inspect_frame` | Ask gives the frame number to put in the file's name |
+| V17 | File > Export > Current Frame as Still (manual p. 359) carries the grade and the output transform | A still and a render of the same frame compared on a Mac | Ask asks for the Deliver page render only |
+| V18 | Resolve applying the exported CLFs to an ungraded version reproduces either ProIngest or Ben's grade (6.8, OQ-121) | turnover170's C2153 on a Mac with Resolve | Both tested by hand on the frame; the cause stays open |
 
 ## 5. Install
 
@@ -343,6 +346,90 @@ ProIngest can use:**
   `.drt` the shooters' Copy with trim writes is used by nothing downstream; in Turnover199 it carried
   no metadata.
 
+### 6.8 Color facts: what ProIngest records about a clip's color, and inspecting a frame
+
+**Decided 2026-12-03 (user)**, after turnover170 was reported delivered with wrong colors: "We
+don't need this level of diagnostics on ben's machine. Let's setup ProIngest to provide as much
+data as possible about the clips before and after an export, probe what we can and provide Ask with
+all the data to help work with ben. If all else fails, and ben's not seeing what he needs, Ask can
+instruct him to export a frame or a clip for inspection. Then ask can launch a tool to inspect the
+frame." Also: "I can't ask ben to export additional clips" as part of his normal turnover, so
+nothing here adds to his export routine; the frame he exports is a last resort, one at a time.
+
+**Why** (turnover170, measured 2026-12-03 on the dev machine, files untracked):
+
+- ProIngest 0.5.59 delivered SHOT3008's plates through the chain its AMFs name. Rebuilt from
+  `C2153.MP4` with the app's own decode and chain, pl01 frame 1001 matched the delivered EXR to
+  0.47/255: the tool did what the grade files say.
+- Ben's own Resolve render (`SHOT\SHOT3008_correct`) differs: against the ungraded clip in
+  ACEScct, the CLFs raise contrast about x1.19 and warm the picture, and his render lowers it
+  about x0.92 and cools it. Same on cp01 (`C2161`). Decoding as video range made it worse; the
+  CLFs' md5s match the AMFs; their cubes are blue fastest, as CLF requires.
+- His render of the ungraded `meas Render.mov` matches its source to 0.31/255, so his output
+  transform is the AMF's and no timeline-wide change is applied.
+- A still he grabbed (`SHOT3008_01_00_24_09.png`, pl02 frame 1006) three hours **before** exporting
+  the AMFs matches his render (G at 10, 50, 90%: 0.133, 0.498, 0.847 against 0.134, 0.498, 0.846)
+  and not ProIngest's (10.7/255 brighter). So the grade did not change after the export: the
+  exported CLFs do not reproduce what Resolve showed. **Open (OQ-121)**: Resolve's export leaves
+  part of a two-node grade out, or ProIngest combines two nodes differently from Resolve. Not a
+  match either: the nodes swapped, either alone, averaged in ACEScct or linear, inverted.
+- turnover150's `C2103`, a **one-node** grade, matches in shape (x1.17 against Ben's x1.20, the
+  same color) with the known 5/255 level gap (OQ-91). The difference is the node count, on two
+  clips only.
+- A normal turnover holds no frame Resolve rendered from a graded plate: across every turnover on
+  the Drive, its PNGs are style frames, and its `Render.mov` files (HDRI, meas) are ungraded. So no
+  routine comparison with Resolve is possible, and the facts below come from the files and from
+  ProIngest's own render.
+
+**What is recorded, by every run on every platform** (core, Qt-free; Ask only reads it):
+
+| When | Fact | From | Stored on |
+|---|---|---|---|
+| Scan | **What the grade does**, in words: contrast, brightness and warm or cool, each with its size ("raises contrast about 19%, slightly warmer") | a fixed set of gray steps and a few colors run through the clip's looks in ACEScct; no media read, milliseconds | `Grade`, additive |
+| Scan | **The grade's shape**: how many CLF nodes, their numbers, a CDL instead | the AMF's looks, already on `Grade` | (derived) |
+| Run | **The plate's first frame, delivered**: brightness at the 10, 50 and 90% points, warm or cool, how much is clipped at either end | frame 1001 after the chain, a downsampled copy | `Deliverable`, additive |
+| Run | **What the grade did to that frame**: the same words as the scan's, measured on the picture against the ungraded clip | frame 1001 before the chain, run with and without the CLFs to ACEScct, downsampled | `Deliverable`, additive |
+
+- Only for a plate (`raw_dir`) and a graded still (`aux_still` whose `ShotColor.graded`): the
+  deliverables whose color is the grade's.
+- The run-side facts are taken in `render._render_sequence` from the decoded frame **before**
+  `graded.apply`, which works in place, and travel back from the worker on the `Deliverable` as its
+  checksums do. A few seconds a plate at most, against minutes of rendering; measured in 11.6.
+- The scan's words must agree with the run's measurement before Ask relies on them: on turnover170
+  the scan's summary of the C2153 CLFs must say about x1.19, and of C2103's about x1.17 (11.2).
+- Nothing here is a check: no rule ID, no hold, nothing in the Issues dock or the Fix-it report,
+  which stay as Ben knows them. The qc ingest log spreadsheet gets a `Color` column of the same words (Q11, yes).
+
+**What Ask sees.** `color(clip)` gains the grade's words and shape; `deliverables(shot)` gains the
+plate's picture lines. A few short lines a clip, under the loop's token budget (plan 7).
+
+**The last resort: inspecting a frame Ben exports.** When the facts do not explain what Ben sees,
+Ask tells him how to export one frame of the shot from Resolve, and offers `inspect_frame(shot,
+file)`:
+
+- **Runs only on a file Ben names.** It cannot run unprompted, so it needs no other gate. Ask is
+  told to suggest the export only after `color` and `deliverables` leave the question open. Reading
+  the file is read-only, wherever it is (plan 6.3 limits changes, not reads).
+- **Finds the frame** from the EXR's `timeCode` (the source timecode, as Ben's render writes it:
+  turnover170's 22:38:59:03 is pl01 frame 1001 through the row's Resolve start timecode and its
+  in frame), else a frame number in the file's name (`_1006`, `.1006`); else it says it cannot,
+  and Ask asks Ben which frame.
+- **Reads** an EXR with the OpenEXR bindings, and a PNG, TIFF, JPEG or DPX (what Resolve's still
+  export writes, manual p. 3406) through `core/ffmpeg.py`.
+- **Compares** it with ProIngest's delivered EXR of that frame, both at HD, and with the ungraded
+  source frame in ACEScct, as section 6.8's "Why" did by hand. Answers in words: the same picture
+  (within about 2/255); a level difference only; a different grade, which way and how much
+  ("Resolve's frame has less contrast and is cooler than ProIngest's"); or not the same picture
+  (a different frame, clip or framing).
+- **What Ask tells Ben to export** is not verified (V16, V17): a one-frame EXR render from the
+  Deliver page with his usual settings, or File > Export > Current Frame as Still (manual p. 359),
+  whose still may not carry the grade and output transform. Verified on a Mac before Ask says it.
+- **The deciding test for a case like turnover170** is the same tool on a different frame: Resolve
+  applying the exported CLFs to an ungraded version of the clip (manual pp. 156-157, 256 and 3551;
+  "Process Node LUTs in" set to ACES AP0 Linear, as the CLFs declare ACES2065-1). It matches
+  ProIngest: the export left part of the grade out; it matches Ben's grade: ProIngest reads the
+  files wrongly. For a developer or a second Mac session, not something Ask asks of Ben (V18).
+
 ## 7. The model process
 
 - **Its own process**, started with `multiprocessing`'s spawn context as render workers are
@@ -403,3 +490,6 @@ tab, cards, Settings), `docs/ARCHITECTURE.md` (the model process), `docs/guide/i
 - **Q10. Does Ben run DaVinci Resolve Studio, and which version?** Studio makes 6.7 possible; the
   free edition rules it out. The version picks the manual.
 - **Q8. How will the install folder reach Ben**: Google Drive or a USB stick? It decides V5 and V6.
+- **Q11. Should the color facts (6.8) also be a column in the qc ingest log spreadsheet**, so a
+  person sees them without Ask? Proposed: yes, one `Color` column of the scan's words and the
+  run's, empty for a clip that is not a plate or a graded still. **Answered 2026-12-04 (user): "Q11, yes."**
