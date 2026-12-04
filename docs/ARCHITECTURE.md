@@ -28,6 +28,9 @@ proingest/
                          #   (QC-066, QC-067), and ShotColor, the per-row color chain from the AMF
     color.py             # OpenColorIO from the pinned built-in ACES config: into ACES2065-1, a config
                          #   look, a CLF, out to ACEScg, the AMF's display/view, the view LUT
+    colorfacts.py        # what a grade does, measured in ACEScct on gray steps (Grade.effect), a
+                         #   delivered frame's levels (Deliverable.picture), two frames compared;
+                         #   in words for Ask and the qc ingest log's Color column. Not a check
     naming.py            # ShotIdentity from Shot + Shot Type, every output name, the delivery layout,
                          #   parse_output_name (QC-151) and next_version
     media.py             # the turnover folder indexed once (DirectoryIndex), image sequence detection,
@@ -59,6 +62,7 @@ proingest/
       knowledge.py       #   a rule's fix note (RESOLVE_FIXES, FAILED_RUNS) and a search of the docs
       manual.py          #   the Resolve manual PDF from the install folder, indexed by page
       tools.py           #   the read tools over the open batch: findings, files, CSV, EDL, color, log
+      inspect.py         #   inspect_frame: a frame Ben exported from Resolve against ProIngest's
       actions.py         #   the propose tools and the closed list of changes; apply_file_change
       csvedit.py         #   one CSV cell set, every other byte of Resolve's UTF-16 file kept
       failed_run.py      #   when Ask speaks first after a run, and the opening message

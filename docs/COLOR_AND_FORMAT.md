@@ -9,6 +9,28 @@ order, converts to linear ACEScg, and goes on through the AMF's own output trans
 plates and the references alike. The plate is delivered graded and display referred (2026-11-06),
 and a graded picture is raised from gamma 2.2 to 2.35 after the output transform (2026-12-01).**
 
+### 2026-12-04: what a grade does is measured and recorded, and nothing checks it
+
+ASSISTANT_PLAN 6.8 (user, 2026-12-03: "provide as much data as possible about the clips before and
+after an export"), built in `core/colorfacts.py`. Three measurements, none of them a QC rule:
+
+- **At scan, what the grade files do** (`Grade.effect`): gray steps three stops either side of 18%
+  gray, in ACEScct, through the clip's CLFs or CDL and back to ACEScct, against the same steps
+  without them. In ACEScct a grade is close to a slope and an offset per channel: the slope is
+  contrast (below and above 18% gray apart, for a grade that is a curve), the offset at 18% gray is
+  brightness in stops, and red over blue there is warm or cool. A CLF made for Rec.709 code values
+  is measured through the clip's own encoding. The config's gamut compression is left out: it is
+  not the colorist's.
+- **In the render, the first delivered frame** (`Deliverable.picture`): for a plate and a graded
+  still, frame 1001's Rec.709 luma at 10, 50 and 90%, mean red over blue, and the share clipped at
+  black and at white, in the delivered display code values, from a copy about 480 pixels wide.
+  The grade is not measured again on the frame: the chain applies the files exactly.
+- **On demand, two frames compared** (`frame_effect`, for Ask's `inspect_frame`): both back to
+  ACEScct, a line through the channels' mean for contrast and brightness, the near gray pixels for
+  warm or cool, so a change in saturation does not read as a cast.
+
+The words and their steps are OQ-122. turnover170 (OQ-121) is the case that asked for them.
+
 ### 2026-12-01: graded output is raised to gamma 2.35, and a graded still is delivered like a plate
 
 **User, 2026-12-01: everything Ben grades goes out "in sRGB with a gamma just .15 over 2.2", and

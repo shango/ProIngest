@@ -57,7 +57,10 @@ files before you answer. If the tools do not say, tell Ben you do not know and w
 a propose tool: Ben sees it as a card and decides. Explain the card in one sentence.
 - Never say a fix worked until a re-scan shows it.
 - Never suggest changing an AMF, a CLF, the EDL, a media file's contents, or anything in the \
-delivery folder."""
+delivery folder.
+- When colors look wrong, read color and deliverables first and tell Ben what they say. Only \
+if they leave the question open, ask him for a frame of that shot that Resolve made, and \
+compare it with inspect_frame. Do not tell him how to export one: those steps are not settled."""
 
 
 def tool_lines(tools: Sequence[Tool]) -> str:

@@ -53,7 +53,7 @@ import numpy as np
 import numpy.typing as npt
 import PyOpenColorIO as ocio
 
-from proingest.core import atomic, color, exr, ffmpeg, frames, logsetup, media, naming, qc, resize
+from proingest.core import atomic, color, colorfacts, exr, ffmpeg, frames, logsetup, media, naming, qc, resize
 from proingest.core.models import DEFAULT_WORKERS, Batch, Deliverable, QCResult
 from proingest.core.planner import DeliverableJob
 
@@ -327,7 +327,10 @@ def _render_sequence(
         # is closed part way through is killed and its exit code is never read.
         for pixels, output_frame in zip(stream, job.output_frames(), strict=False):
             path = job.frame_path(output_frame, temp=True)
-            _write_frame(job, path, _letterbox(job, graded.apply(pixels)), output_frame)
+            delivered = graded.apply(pixels)
+            if written == 0:
+                _describe(job, deliverable, delivered, output_frame)
+            _write_frame(job, path, _letterbox(job, delivered), output_frame)
             deliverable.frame_checksums.append(file_digest(path))
             deliverable.size += path.stat().st_size
             written += 1
@@ -355,9 +358,21 @@ def _render_still(job: DeliverableJob, deliverable: Deliverable) -> None:
         stream.close()
     if pixels is None:
         raise RenderError(f"{job.name}: the source gave no frame at {job.in_frame}")
-    _write_frame(job, job.temp, _letterbox(job, graded.apply(pixels)), next(iter(job.output_frames())))
+    output_frame = next(iter(job.output_frames()))
+    delivered = graded.apply(pixels)
+    _describe(job, deliverable, delivered, output_frame)
+    _write_frame(job, job.temp, _letterbox(job, delivered), output_frame)
     _record_file(deliverable, job.temp)
     deliverable.frame_count = 1
+
+
+def _describe(
+    job: DeliverableJob, deliverable: Deliverable, delivered: npt.NDArray[np.float32], frame: int
+) -> None:
+    """The first delivered frame of a plate or a graded still, described for Ask
+    (ASSISTANT_PLAN 6.8): display code values, so only a job that ends at the display."""
+    if _display_referred(job):
+        deliverable.picture = colorfacts.picture_facts(frame, colorfacts.sample(delivered))
 
 
 def _letterbox(job: DeliverableJob, pixels: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
@@ -380,6 +395,20 @@ def _write_frame(
         shot_color=job.shot_color,
         display_referred=_display_referred(job),
     )
+
+
+def source_frame(job: DeliverableJob, output_frame: int) -> npt.NDArray[np.float32]:
+    """One output frame's source pixels, decoded as the render decodes them, before any color:
+    what `inspect_frame` measures a grade against (ASSISTANT_PLAN 6.8)."""
+    at = job.source_frame(output_frame)
+    stream = _source_pixels(replace(job, in_frame=at, out_frame=at))
+    try:
+        pixels = next(stream, None)
+    finally:
+        stream.close()
+    if pixels is None:
+        raise RenderError(f"{job.name}: the source gave no frame at {at}")
+    return pixels
 
 
 def _source_pixels(job: DeliverableJob) -> Generator[npt.NDArray[np.float32], None, None]:

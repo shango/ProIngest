@@ -26,7 +26,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from proingest.core import ale, amf, clf, color, ffmpeg, frames, metacsv, naming, qc
+from proingest.core import ale, amf, clf, color, colorfacts, ffmpeg, frames, metacsv, naming, qc
 from proingest.core import media as media_module
 from proingest.core.models import (
     Batch,
@@ -1270,6 +1270,9 @@ class Grades:
         # An AMF that names no input transform leaves the CSV's Input Color Space standing,
         # as a Rec.709 plate's does (user, 2026-11-25); with no CSV name either it is QC-046.
         row.qc.extend(_on_source_findings(row, match))
+        # What the grade does, in words for Ask and the qc ingest log (ASSISTANT_PLAN 6.8):
+        # measured once here, from the files, in milliseconds. Not a check.
+        row.grade = replace(row.grade, effect=colorfacts.grade_effect(clf.shot_color(row)))
 
 
 def _on_source_findings(row: ShotRow, found: amf.Amf) -> list[QCResult]:

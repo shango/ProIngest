@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from proingest.core import clf, frames, logsetup, metacsv, naming
+from proingest.core import clf, colorfacts, frames, logsetup, metacsv, naming
 from proingest.core.assistant import knowledge, manual
 from proingest.core.assistant.loop import Tool
 from proingest.core.models import Batch, MediaInfo, QCResult, ShotRow, Turnover
@@ -135,6 +135,8 @@ def deliverables(ws: Workspace, shot: str) -> str:
         for d in row.deliverables:
             rules = ", ".join(sorted({r.rule_id for r in d.qc if r.severity != "info"}))
             lines.append(f"  {d.name}: {d.status}" + (f" ({rules})" if rules else ""))
+            if d.picture is not None:
+                lines.append(f"    {colorfacts.picture_words(d.picture)}")
     return _cap(lines)
 
 
@@ -229,8 +231,12 @@ def color(ws: Workspace, clip: str) -> str:
             f"  AMF: {grade.amf.name}" + (f" (preset {grade.preset})" if grade.preset else ""),
             f"  camera (input transform): {grade.input_transform or 'none named'}",
             f"  grade, in order: {looks}",
+            f"  the grade is {colorfacts.grade_shape(grade.looks)}",
             f"  output: {grade.display or '?'} / {grade.view or '?'}",
         ]
+        if grade.effect is not None:
+            does = colorfacts.effect_words(grade.effect)
+            lines.append(f"  what the grade files do, measured on gray: {does}")
     return _cap(lines)
 
 
@@ -286,6 +292,7 @@ def run_log(ws: Workspace) -> str:
 
 def read_tools(ws: Workspace) -> list[Tool]:
     """The read tools for one conversation over `ws`."""
+    from proingest.core.assistant import inspect  # it reads rows through this module
 
     def bind(function: Callable[..., str]) -> Callable[..., str]:
         return lambda **kwargs: function(ws, **kwargs)
@@ -319,7 +326,8 @@ def read_tools(ws: Workspace) -> list[Tool]:
         ),
         Tool(
             "deliverables",
-            "Each file ProIngest plans for a shot, its status, and the rules it failed.",
+            "Each file ProIngest plans for a shot, its status, the rules it failed, and for a "
+            "delivered plate its first frame's brightness, color and clipping.",
             {"shot": text},
             bind(deliverables),
             ("shot",),
@@ -347,7 +355,8 @@ def read_tools(ws: Workspace) -> list[Tool]:
         ),
         Tool(
             "color",
-            "A clip's color as its AMF gives it: the camera, the grade files in order, the output.",
+            "A clip's color as its AMF gives it: the camera, the grade files in order, what the "
+            "grade does in words (contrast, brightness, warm or cool), the output.",
             {"clip": text},
             bind(color),
             ("clip",),
@@ -360,6 +369,15 @@ def read_tools(ws: Workspace) -> list[Tool]:
             ("file",),
         ),
         Tool("run_log", "The last run from the log: what failed, why, and how it ended.", {}, bind(run_log)),
+        Tool(
+            "inspect_frame",
+            "Compare a frame Ben exported from Resolve with ProIngest's delivered frame and with the "
+            "clip ungraded: the same, a level difference, a different grade and which way, or not the "
+            "same picture. Only on a file Ben names, after color and deliverables leave the question open.",
+            {"shot": text, "file": {**text, "description": "its full path, or its name in the turnover"}},
+            lambda shot, file: inspect.inspect_frame(ws, shot, file),
+            ("shot", "file"),
+        ),
     ]
     index = ws.manual
     if index is not None and index.is_file():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -626,6 +627,13 @@ class TestTheAmf:
         assert not rules(row) & {"QC-075", "QC-076", "QC-077", "QC-078", "QC-079"}
         assert row.grade is not None
         assert [look.kind for look in row.grade.looks] == ["look", "clf"]
+
+    def test_the_grade_s_effect_is_measured_at_scan(self, tmp_path: Path) -> None:
+        """ASSISTANT_PLAN 6.8: the fixture CLF is a 1.1 gain, so log2(1.1) stops brighter."""
+        _, row = self.scanned(self.folder(tmp_path))
+        assert row.grade is not None and row.grade.effect is not None
+        assert row.grade.effect.brightness == pytest.approx(math.log2(1.1), abs=0.01)
+        assert row.grade.effect.contrast == pytest.approx(1, abs=0.01)
 
     def test_an_event_with_no_amf_and_no_csv_color_space_is_held_by_qc_046(self, tmp_path: Path) -> None:
         """Nothing says what color it is in, so the tool cannot recreate it."""

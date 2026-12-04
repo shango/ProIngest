@@ -31,7 +31,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.worksheet import Worksheet
 
 from proingest import __version__
-from proingest.core import atomic, ffmpeg, frames, naming, planner, qc
+from proingest.core import atomic, colorfacts, ffmpeg, frames, naming, planner, qc
 from proingest.core.models import Batch, Deliverable, MediaInfo, QCResult, ShotRow
 
 _HEADER_FONT = Font(bold=True)
@@ -118,7 +118,7 @@ SHOTS_HEADERS = (
     "Turnover", "Clip name", "Shot code", "Elem", "Source", "FPS", "Res",
     "Turnover In", "Turnover Out", "Turnover In TC", "Turnover Out TC",
     "Final In", "Final Out", "Duration", "Max available", "Audio", "Edited",
-    "Source encoding",
+    "Source encoding", "Color",
     "Source codec", "Source pixel format", "Source bit depth", "Source chroma",
     "Source primaries", "Source transfer", "Source matrix", "Source range",
     "Skip reason", "Notes", "Warnings", "Errors",
@@ -133,6 +133,11 @@ Source encoding is the color space the clip's AMF input transform resolved to in
 pinned config (user, 2026-09-28); empty means the AMF named none the config has, which
 is QC-046 or QC-047. The looks applied after it are in the delivered EXR header
 (`exr.LOOKS_ATTRIBUTE`).
+
+**Color** is what the grade is made of and what it does, in words, as the scan measured it
+from the grade files (`colorfacts`, ASSISTANT_PLAN 6.8; Q11, user, 2026-12-04): "2 CLF nodes
+(3 and 4): raises contrast about 19%, about 0.8 stops brighter, much cooler". Empty when no
+AMF was read.
 
 The eight **Source** columns after it are the file as ffprobe read it, so whoever
 checks a turnover can see whether the media is usable for VFX without opening it: an
@@ -241,6 +246,7 @@ def _write_shots(book: Workbook, batch: Batch) -> None:
                 str(row.audio_path) if row.audio_path else "",
                 "yes" if row.was_edited else "",
                 row.source_encoding or "",
+                _color(row),
                 *_source_fidelity(media),
                 row.skip_reason or "",
                 row.notes,
@@ -248,6 +254,15 @@ def _write_shots(book: Workbook, batch: Batch) -> None:
                 _rule_ids(row.qc, "error"),
             ],
         )
+
+
+def _color(row: ShotRow) -> str:
+    """The Color column: the grade's shape, and what it does when the scan measured it."""
+    grade = row.grade
+    if grade is None:
+        return ""
+    shape = colorfacts.grade_shape(grade.looks)
+    return f"{shape}: {colorfacts.effect_words(grade.effect)}" if grade.effect is not None else shape
 
 
 def _source_fidelity(media: MediaInfo | None) -> list[object]:

@@ -13,6 +13,7 @@ point it is verified.
 from __future__ import annotations
 
 import multiprocessing
+import pickle
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,7 @@ import numpy.typing as npt
 import OpenEXR
 import pytest
 
-from proingest.core import atomic, clf, color, exr, ffmpeg, media, naming, qc, render
+from proingest.core import atomic, clf, color, colorfacts, exr, ffmpeg, media, naming, qc, render
 from proingest.core.models import Batch, Deliverable, FrameRate, GradeLook, QCResult, ShotRow
 from proingest.core.planner import DeliverableJob
 from tests.fixtures import color as color_fixtures
@@ -191,6 +192,19 @@ class TestRawSequence:
         with OpenEXR.File(str(job.frame_path(1001))) as handle:
             header = dict(handle.header())
         assert header[exr.GAMMA_ATTRIBUTE] == "2.35"
+
+    def test_the_first_frame_is_described_for_ask(self, tmp_path: Path) -> None:
+        """ASSISTANT_PLAN 6.8: frame 1001's levels, color and clipping, from what was written,
+        carried back from the worker on the Deliverable as its checksums are."""
+        job = raw_job(tmp_path, count=2)
+        deliverable = render.render_job(job)
+        picture = deliverable.picture
+        assert picture is not None and picture.frame == 1001
+        written = exr.read_pixels(job.frame_path(1001))[..., :3].astype(np.float32)
+        expected = colorfacts.picture_facts(1001, colorfacts.sample(np.ascontiguousarray(written)))
+        assert np.allclose(picture.levels, expected.levels, atol=0.002)
+        assert picture.warmth == pytest.approx(expected.warmth, abs=0.002)
+        assert pickle.loads(pickle.dumps(deliverable)).picture == picture
 
 
 class TestPlateBranch:
@@ -459,9 +473,10 @@ class TestAuxStill:
         """OQ-91: only the plates moved to display referred on 2026-11-06, and a graded
         still on 2026-12-01."""
         job = self.still_job(tmp_path, color_fixtures.UNGRADED)
-        render.render_job(job)
+        deliverable = render.render_job(job)
         assert exr.read_header(job.destination).colorspace == color.PLATE_SPACE
         assert not exr.is_display_referred(job.destination)
+        assert deliverable.picture is None, "linear values are not a picture's levels"
 
     def test_a_graded_still_is_delivered_like_a_plate(self, tmp_path: Path) -> None:
         """User, 2026-12-01: "If the stills have been graded, yes": graded, through the AMF's
@@ -473,7 +488,8 @@ class TestAuxStill:
             view=color.DEFAULT_VIEW[1],
         )
         job = self.still_job(tmp_path, graded)
-        render.render_job(job)
+        deliverable = render.render_job(job)
+        assert deliverable.picture is not None and deliverable.picture.frame == 1001
         with OpenEXR.File(str(job.destination)) as handle:
             header = dict(handle.header())
         assert header[exr.COLORSPACE_ATTRIBUTE] == color.DEFAULT_VIEW[0]

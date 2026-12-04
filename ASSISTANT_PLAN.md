@@ -362,9 +362,13 @@ nothing here adds to his export routine; the frame he exports is a last resort, 
   `C2153.MP4` with the app's own decode and chain, pl01 frame 1001 matched the delivered EXR to
   0.47/255: the tool did what the grade files say.
 - Ben's own Resolve render (`SHOT\SHOT3008_correct`) differs: against the ungraded clip in
-  ACEScct, the CLFs raise contrast about x1.19 and warm the picture, and his render lowers it
-  about x0.92 and cools it. Same on cp01 (`C2161`). Decoding as video range made it worse; the
-  CLFs' md5s match the AMFs; their cubes are blue fastest, as CLF requires.
+  ACEScct, the CLFs raise contrast about x1.19, and his render lowers it about x0.9. Both make
+  the picture much cooler than the clip ungraded, his a little less so. Against ProIngest's
+  frame, his has about 25% less contrast and is 10/255 darker, with about the same color.
+  (Corrected 2026-12-04, when 11.2 measured it with `colorfacts`: this said the CLFs warmed the
+  picture and his render cooled it, which was a misreading of the first hand measurement.)
+  Same on cp01 (`C2161`). Decoding as video range made it worse; the CLFs' md5s match the AMFs;
+  their cubes are blue fastest, as CLF requires.
 - His render of the ungraded `meas Render.mov` matches its source to 0.31/255, so his output
   transform is the AMF's and no timeline-wide change is applied.
 - A still he grabbed (`SHOT3008_01_00_24_09.png`, pl02 frame 1006) three hours **before** exporting
@@ -385,18 +389,31 @@ nothing here adds to his export routine; the frame he exports is a last resort, 
 
 | When | Fact | From | Stored on |
 |---|---|---|---|
-| Scan | **What the grade does**, in words: contrast, brightness and warm or cool, each with its size ("raises contrast about 19%, slightly warmer") | a fixed set of gray steps and a few colors run through the clip's looks in ACEScct; no media read, milliseconds | `Grade`, additive |
+| Scan | **What the grade does**, in words: contrast (split into shadows and highlights when they differ), brightness and warm or cool, each with its size ("raises contrast about 19%, about 0.8 stops brighter, much cooler") | gray steps, three stops either side of 18% gray, run through the clip's looks in ACEScct; no media read, milliseconds | `Grade`, additive |
 | Scan | **The grade's shape**: how many CLF nodes, their numbers, a CDL instead | the AMF's looks, already on `Grade` | (derived) |
 | Run | **The plate's first frame, delivered**: brightness at the 10, 50 and 90% points, warm or cool, how much is clipped at either end | frame 1001 after the chain, a downsampled copy | `Deliverable`, additive |
-| Run | **What the grade did to that frame**: the same words as the scan's, measured on the picture against the ungraded clip | frame 1001 before the chain, run with and without the CLFs to ACEScct, downsampled | `Deliverable`, additive |
+
+**Changed while building (11.2, 2026-12-04)**, on turnover170's C2153 and turnover150's C2103:
+
+- **Saturation is not said.** Measured from colored patches and on the frame, the two agreed on
+  which way and not on how much (C2103 x1.76 against x1.34; C2153 x0.83 against x0.42).
+- **The run does not measure the grade again on the frame.** The render applies the grade files
+  exactly (0.47/255 on turnover170), so a measurement on the frame repeats the scan's, less
+  exactly: on a colorful frame a change in saturation reads as a color cast (C2103, neutral on
+  gray, read slightly warm on its frame). The frame fit is kept for `inspect_frame`, which has
+  something the scan cannot: Resolve's frame.
+- **Contrast is split into shadows and highlights** when they differ by 5 points or more. C2103's
+  grade is a curve: unchanged below 18% gray and about x1.19 above. Its frame sits mostly above,
+  which is why the hand measurement said x1.17 and a single line through all the gray steps said
+  x1.08. C2153 is close to a line (x1.20 and x1.15), and the scan says x1.19 as the frame did.
 
 - Only for a plate (`raw_dir`) and a graded still (`aux_still` whose `ShotColor.graded`): the
   deliverables whose color is the grade's.
-- The run-side facts are taken in `render._render_sequence` from the decoded frame **before**
-  `graded.apply`, which works in place, and travel back from the worker on the `Deliverable` as its
-  checksums do. A few seconds a plate at most, against minutes of rendering; measured in 11.6.
-- The scan's words must agree with the run's measurement before Ask relies on them: on turnover170
-  the scan's summary of the C2153 CLFs must say about x1.19, and of C2103's about x1.17 (11.2).
+- The run-side facts are taken in `render._render_sequence` from a downsampled copy of the first
+  frame after the chain, and travel back from the worker on the `Deliverable` as its checksums
+  do. Measured in 11.6: 9 ms a 4K plate; the scan's measurement 38 ms a clip with two CLFs.
+- The scan's words were checked against the frame (11.2): C2153 x1.19 and much cooler both ways;
+  C2103 unchanged in the shadows and x1.19 in the highlights, its frame x1.17.
 - Nothing here is a check: no rule ID, no hold, nothing in the Issues dock or the Fix-it report,
   which stay as Ben knows them. The qc ingest log spreadsheet gets a `Color` column of the same words (Q11, yes).
 
@@ -419,8 +436,9 @@ file)`:
 - **Compares** it with ProIngest's delivered EXR of that frame, both at HD, and with the ungraded
   source frame in ACEScct, as section 6.8's "Why" did by hand. Answers in words: the same picture
   (within about 2/255); a level difference only; a different grade, which way and how much
-  ("Resolve's frame has less contrast and is cooler than ProIngest's"); or not the same picture
-  (a different frame, clip or framing).
+  ("Resolve's frame has about 25% less contrast and is about 0.1 stops darker than ProIngest's",
+  turnover170's pl01 frame 1001); or not the same picture (a different frame, clip or framing).
+  Both frames are averaged down to 960 pixels wide; "the same" is within 2/255 on average.
 - **What Ask tells Ben to export** is not verified (V16, V17): a one-frame EXR render from the
   Deliver page with his usual settings, or File > Export > Current Frame as Still (manual p. 359),
   whose still may not carry the grade and output transform. Verified on a Mac before Ask says it.

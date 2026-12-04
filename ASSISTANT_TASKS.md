@@ -71,6 +71,11 @@ at a Mac; Ben's for anything marked Ben). Every Linux task ends with `pytest -n 
   **Next: Q11, then phase 11 on Linux; Ben's session is unaffected.**
 - **2026-12-04**: Q11 answered yes; the plan committed. The user: build phase 11, then a build for
   Ben (the model is already in his Drive folder). **Next: 11.1.**
+- **2026-12-04 (later)**: phase 11 built on Linux except 11.8 (held for V16, V17) and 11.11 (Mac).
+  11.2 changed the plan: saturation is not said, the run no longer re-measures the grade, contrast
+  is split into shadows and highlights, and the plan's "the CLFs warm the picture" was a misreading
+  (they make it much cooler; Ben's render is about as cool, with 25% less contrast than
+  ProIngest's). Then version 0.5.62 for Ben. **Next: Ben's phase 0 session, then V16 to V18.**
 
 ## Phase P. Research and plan (done 2026-12-02)
 
@@ -326,39 +331,52 @@ replaces the dmg, Q6). The look and the real model are MAC_SESSION's. Assumption
 Everything but the V items is Linux. The facts are core and gathered on every platform; only Ask,
 which reads them, is Mac only. Real media for 11.2 stay untracked (`Test_Media`, turnover170).
 
-- [ ] 11.1 **`core/colorfacts.py`** (Qt-free): the grade's effect from a fixed set of gray steps and
-  a few colors run through a `ShotColor`'s looks in ACEScct, against the same values ungraded:
-  contrast, brightness, warm or cool, each with its size, and the words for them. Tests with
-  synthetic CLFs (identity, a known contrast, a known warm shift) and a CDL.
-- [ ] 11.2 **Check the words against real frames** before anything relies on them: turnover170's
-  C2153 CLFs must come out about x1.19 and warmer, C2103's about x1.17 (both measured on the frame,
-  plan 6.8). If they do not, the scan's summary is dropped and only the run's measurement is kept.
-  By hand on Linux; the numbers recorded here.
-- [ ] 11.3 **Scan**: the effect and the grade's shape (CLF node count and numbers, or a CDL) on
-  `Grade`, additive. Tests: a batch file round trip; an older batch with neither.
-- [ ] 11.4 **Run**: picture facts on `Deliverable`, additive, for a plate and a graded still: frame
-  1001 delivered (brightness at 10, 50 and 90%, warm or cool, clipped share) and the grade's effect
-  measured on it. Taken from a downsampled copy before `graded.apply`, which works in place
-  (`_render_sequence`; `_render_still` for a still). Tests with synthetic media: values against a
-  direct computation, carried by a pickled `Deliverable`, none for an ungraded clip.
-- [ ] 11.5 **Ask reads them**: `color` and `deliverables` gain a few lines a clip; the prompt says to
-  suggest a frame export only when those leave the question open. Tests of the words and the
-  line count.
-- [ ] 11.6 **Cost**: the extra time a 4K plate's run takes, measured on a synthetic plate and
-  recorded; a few seconds at most, or the copy is made smaller.
-- [ ] 11.7 **`inspect_frame(shot, file)`**: the frame from the EXR's `timeCode` through the row's
-  Resolve start timecode and in frame, else a number in the name; an EXR through OpenEXR, a PNG,
-  TIFF, JPEG or DPX through `core/ffmpeg.py`; compared at HD with the delivered frame and with the
-  ungraded source in ACEScct; the answer in words (same, level only, a different grade and which
-  way, not the same picture). Tests with a synthetic plate against itself, a brighter copy, a
-  contrast change, another picture, and a file with no timecode and no number.
+- [x] 11.1 **`core/colorfacts.py`** (Qt-free): the grade's effect from gray steps three stops
+  either side of 18% gray run through a `ShotColor`'s looks in ACEScct: contrast (and shadows and
+  highlights apart), brightness in stops, warm or cool and green or magenta in stops, and the
+  words for them (`models.ColorEffect`). Tests: an identity CLF, a gain (brightness only), a CDL
+  in ACEScct (contrast, a warm shift), a Rec.709 CLF on code values, none for no grade
+  (`tests/test_colorfacts.py`). 2026-12-04.
+- [x] 11.2 **Checked against real frames** (2026-12-04, by hand on Linux, `Test_Media` and the
+  turnover170 scratch copies). C2153 (2 nodes): scan x1.19, 0.8 stops brighter, much cooler (1.05
+  stops of blue over red), more magenta; frame 1001 x1.19, 0.5 stops, 1.09 stops cooler, more
+  magenta. C2103 (1 node): scan unchanged below 18% gray and x1.19 above, 1.8 stops darker,
+  neutral; frame x1.17 (it sits mostly above 18% gray), 1.9 stops darker, 0.11 warm. So: the
+  scan's words are kept, with contrast split; **saturation dropped** (x1.76 against x1.34 on
+  C2103); **the plan's "warmer" was wrong**, corrected in plan 6.8; the run's own measurement of
+  the grade dropped (plan 6.8, "Changed while building").
+- [x] 11.3 **Scan**: `Grade.effect`, additive, set in `scan` once the row's encoding is known;
+  the shape is `colorfacts.grade_shape(looks)`, derived. Tests: round trip, an older grade with
+  none, the fixture's 1.1 gain read as log2(1.1) stops at scan.
+- [x] 11.4 **Run**: `Deliverable.picture` (`models.PictureFacts`), additive, for a plate and a
+  graded still: frame 1001's luma at 10, 50 and 90%, red over blue, clipped shares, from a
+  downsampled copy after the chain (`render._describe`). Tests: values against a direct
+  computation from the written frame, carried by a pickled `Deliverable`, none for an ungraded
+  still.
+- [x] 11.5 **Ask reads them**: `color` adds "the grade is 2 CLF nodes (3 and 4)" and "what the
+  grade files do, measured on gray: ..."; `deliverables` adds the frame 1001 line under a plate;
+  the prompt's rule: color and deliverables first, a frame from Resolve only if they leave the
+  question open, and no export steps (11.8). Tests in `test_assistant_tools.py`.
+- [x] 11.6 **Cost**: 9 ms a 4K plate for the picture facts; 38 ms a clip at scan with two CLFs
+  (OCIO caches the files after). Nothing to make smaller.
+- [x] 11.7 **`inspect_frame(shot, file)`** (`core/assistant/inspect.py`, an 11th read tool): the
+  frame from an EXR's `timeCode` through the media's start timecode and the delivered In, or one
+  that is ProIngest's own frame number, else a timeline timecode in the name (`_01_00_24_09`,
+  turnover170's still) through the row's record In and approved In, else a frame number in the
+  name; EXR through OpenEXR, the rest through `ffmpeg.decode_frames`; both frames averaged to 960
+  wide; the same (2/255), a level difference, a different grade in words, or not the same picture
+  (luma correlation under 0.9); then, for a graded clip, both against the clip ungraded
+  (`render.source_frame`). Tests with a rendered synthetic plate (`test_assistant_inspect.py`).
+  On turnover170 by hand: Ben's frame "has about 25% less contrast and is about 0.1 stops darker
+  than ProIngest's".
 - [ ] 11.8 **Ben's export steps** for Ask: a section in `docs/RESOLVE_FIXES.md` that `fix_notes`
   returns, from the manual's pages; Ask does not give it until V16 and V17 are settled on a Mac.
-- [ ] 11.9 **Q11, yes**: the `Color` column in the qc ingest log (`core/exports.py`).
-- [ ] 11.10 **Docs**: OQ-121 (turnover170's open cause, plan 6.8's findings) and an OQ for the
-  assumptions (the words' thresholds, frame 1001 only, comparing at HD, the 2/255 "same");
-  `docs/COLOR_AND_FORMAT.md` (where each fact is measured); `docs/ARCHITECTURE.md`
-  (`colorfacts`); `docs/MAC_SESSION.md` (V16 to V18); PROGRESS.md.
+  Held; the prompt tells Ask not to give steps.
+- [x] 11.9 **Q11, yes**: the `Color` column in the qc ingest log's Shots sheet, after Source
+  encoding: "2 CLF nodes (3 and 4): raises contrast about 19%, ...".
+- [x] 11.10 **Docs**: OQ-121 (turnover170's open cause), OQ-122 (the assumptions);
+  COLOR_AND_FORMAT (2026-12-04 entry); ARCHITECTURE (`colorfacts`, `inspect`); QC_RULES (the
+  Color column); MAC_SESSION (the Ask color item, V16 to V18); PROGRESS.
 - [ ] 11.11 **Mac**: V16 and V17 (what Ben can export), then V18 (turnover170's deciding test),
   outside Ben's routine.
 

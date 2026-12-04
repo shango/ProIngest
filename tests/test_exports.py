@@ -18,8 +18,11 @@ from proingest.core import exports, naming, qc
 from proingest.core.models import (
     AudioInfo,
     Batch,
+    ColorEffect,
     Deliverable,
     FrameRate,
+    Grade,
+    GradeLook,
     InOut,
     MediaInfo,
     QCResult,
@@ -302,6 +305,20 @@ class TestQcLogSheets:
         exports.write_qc_log(Batch(name="b", rows=[named]), path)
         header, values = sheet_rows(path, "Shots")
         assert dict(zip(header, values, strict=True))["Source encoding"] == "C-Log3"
+
+    def test_the_color_column_says_what_the_grade_does(self, tmp_path: Path) -> None:
+        """Q11 (user, 2026-12-04): the grade's shape and effect, in the scan's words."""
+        graded = row()
+        node = GradeLook("clf", "/t/C2153_1_ClipGraph_CorrectorNode_3.clf")
+        effect = ColorEffect(contrast=1.19, brightness=0.77, warmth=-1.05, tint=0.0)
+        graded.grade = Grade(amf=Path("/t/a.amf"), looks=(node,), effect=effect)
+        path = tmp_path / "log.xlsx"
+        exports.write_qc_log(Batch(name="b", rows=[graded, row("MELT0002_pl01")]), path)
+        rows = sheet_rows(path, "Shots")
+        column = rows[0].index("Color")
+        said = "1 CLF node (3): raises contrast about 19%, about 0.8 stops brighter, much cooler"
+        assert rows[1][column] == said
+        assert not rows[2][column]
 
     def test_a_clip_that_named_no_encoding_leaves_the_column_empty(self, log: Path) -> None:
         header, values = sheet_rows(log, "Shots")

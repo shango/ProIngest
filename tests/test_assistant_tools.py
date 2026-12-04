@@ -8,7 +8,7 @@ import pytest
 
 from proingest.core import scan
 from proingest.core.assistant import tools
-from proingest.core.models import Batch, Deliverable, QCResult
+from proingest.core.models import Batch, Deliverable, PictureFacts, QCResult
 from tests.fixtures import media as fixtures
 
 FOLDER = "turnover161_10_28_26_tester"
@@ -69,10 +69,16 @@ def test_deliverables(ws: tools.Workspace, batch: Batch) -> None:
             1,
             status="failed",
             qc=[QCResult("QC-101", "error", "deliverable", "frame count")],
+            picture=PictureFacts(1001, (0.11, 0.61, 0.92), 0.094, 0.0, 0.0),
         )
     )
     try:
-        assert "MELT0001_pl01_raw_4k_v01: failed (QC-101)" in tools.deliverables(ws, "MELT0001")
+        text = tools.deliverables(ws, "MELT0001")
+        assert "MELT0001_pl01_raw_4k_v01: failed (QC-101)" in text
+        assert (
+            "    frame 1001 as delivered: darkest tenth below 11% of white, middle 61%, brightest "
+            "tenth above 92%; warm overall (red 24/255 over blue)"
+        ) in text.splitlines()
     finally:
         row.deliverables.pop()
 
@@ -106,6 +112,8 @@ def test_edl_events(ws: tools.Workspace) -> None:
 def test_color(ws: tools.Workspace) -> None:
     text = tools.color(ws, "MELT0001")
     assert "AMF:" in text and "camera (input transform):" in text and ".clf" in text
+    assert "  the grade is 1 CLF node" in text
+    assert "  what the grade files do, measured on gray: about 0.1 stops brighter" in text.splitlines()
 
 
 def test_probe_reads_the_scan_s_cache(ws: tools.Workspace, batch: Batch) -> None:
@@ -177,8 +185,9 @@ def test_batch_summary(batch: Batch) -> None:
 
 def test_read_tools_have_unique_names_and_run(ws: tools.Workspace) -> None:
     by_name = {tool.name: tool for tool in tools.read_tools(ws)}
-    assert len(by_name) == 10
+    assert len(by_name) == 11
     assert str(by_name["fix_notes"].run(rule_id="QC-012")).startswith("[RESOLVE_FIXES.md")
+    assert "No clip or shot called X" in str(by_name["inspect_frame"].run(shot="X", file="f.exr"))
     assert "turnover" in by_name["findings"].parameters
     assert str(by_name["folder"].run(turnover="161")).startswith(FOLDER)
 

@@ -427,6 +427,92 @@ class GradeLook:
 
 
 @dataclass(frozen=True)
+class ColorEffect:
+    """What a grade does to a picture, or how one picture differs from another, in numbers:
+    `core/colorfacts.py` measures it and words it (ASSISTANT_PLAN 6.8). Measured in ACEScct,
+    where a grade is close to a slope and an offset per channel. Nothing checks it: it is
+    there for Ask, and for the `Color` column of the qc ingest log, to say in words.
+    """
+
+    contrast: float
+    """The slope in ACEScct through gray, 18% gray three stops either way: 1.0 leaves contrast."""
+
+    brightness: float
+    """Stops brighter at 18% gray, averaged over the channels; negative is darker."""
+
+    warmth: float
+    """Stops of red over blue at 18% gray; positive is warmer, negative cooler."""
+
+    tint: float
+    """Stops of green over red and blue at 18% gray; positive is greener, negative magenta."""
+
+    shadows: float | None = None
+    highlights: float | None = None
+    """The slope below and above 18% gray, for a grade that is a curve rather than a line
+    (turnover150's C2103: unchanged below, about x1.19 above). None when measured on a frame."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ColorEffect:
+        shadows, highlights = data.get("shadows"), data.get("highlights")
+        return cls(
+            contrast=float(data["contrast"]),
+            brightness=float(data["brightness"]),
+            warmth=float(data["warmth"]),
+            tint=float(data["tint"]),
+            shadows=None if shadows is None else float(shadows),
+            highlights=None if highlights is None else float(highlights),
+        )
+
+
+@dataclass(frozen=True)
+class PictureFacts:
+    """One delivered frame of a plate or a graded still, described (ASSISTANT_PLAN 6.8).
+
+    Taken in the worker from a downsampled copy of the frame after the chain, and carried
+    back on the `Deliverable`. The levels are the delivered display code values. What the
+    grade does is the scan's `Grade.effect`: the chain applies the grade files exactly.
+    """
+
+    frame: int
+    """The output frame measured: the first, 1001 for a plate."""
+
+    levels: tuple[float, float, float]
+    """Rec.709 luma at the 10, 50 and 90% points, 0 to 1."""
+
+    warmth: float
+    """Mean red minus mean blue, 0 to 1: a warm picture is positive, whatever made it so."""
+
+    clipped_dark: float
+    """Share of pixels at black in every channel, 0 to 1."""
+
+    clipped_bright: float
+    """Share of pixels at white in any channel, 0 to 1."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "frame": self.frame,
+            "levels": list(self.levels),
+            "warmth": self.warmth,
+            "clipped_dark": self.clipped_dark,
+            "clipped_bright": self.clipped_bright,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PictureFacts:
+        low, mid, high = (float(value) for value in data["levels"])
+        return cls(
+            frame=int(data["frame"]),
+            levels=(low, mid, high),
+            warmth=float(data["warmth"]),
+            clipped_dark=float(data["clipped_dark"]),
+            clipped_bright=float(data["clipped_bright"]),
+        )
+
+
+@dataclass(frozen=True)
 class Grade:
     """What a clip's AMF says about its color, resolved at scan (user, 2026-09-28).
 
@@ -448,6 +534,10 @@ class Grade:
     preset: str = ""
     """The Resolve export preset: `Dailies Request`, `VFX Request`, or empty."""
 
+    effect: ColorEffect | None = None
+    """What the looks do, measured at scan (`colorfacts.grade_effect`). Additive: None for
+    an ungraded clip, one whose chain cannot be built, and an older batch."""
+
     @property
     def graded(self) -> bool:
         """Whether the colorist left this clip a grade: a CLF, or the AMF's CDL in its place."""
@@ -461,6 +551,7 @@ class Grade:
             "display": self.display,
             "view": self.view,
             "preset": self.preset,
+            **({"effect": self.effect.to_dict()} if self.effect is not None else {}),
         }
 
     @classmethod
@@ -472,6 +563,7 @@ class Grade:
             display=data.get("display"),
             view=data.get("view"),
             preset=str(data.get("preset", "")),
+            effect=ColorEffect.from_dict(data["effect"]) if data.get("effect") else None,
         )
 
 
@@ -501,6 +593,9 @@ class Deliverable:
     frame_count: int = 0
     size: int = 0
     qc: list[QCResult] = field(default_factory=list)
+    picture: PictureFacts | None = None
+    """The first delivered frame described, for a plate or a graded still (ASSISTANT_PLAN
+    6.8). Additive: None for every other kind and in an older batch."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -515,6 +610,7 @@ class Deliverable:
             "frame_count": self.frame_count,
             "size": self.size,
             "qc": [result.to_dict() for result in self.qc],
+            **({"picture": self.picture.to_dict()} if self.picture is not None else {}),
         }
 
     @classmethod
@@ -531,6 +627,7 @@ class Deliverable:
             frame_count=int(data.get("frame_count", 0)),
             size=int(data.get("size", 0)),
             qc=[QCResult.from_dict(item) for item in data.get("qc", [])],
+            picture=PictureFacts.from_dict(data["picture"]) if data.get("picture") else None,
         )
 
 

@@ -606,3 +606,15 @@ Treat it as a working session with the editor rather than a delivery.
   `resolve-manual.json` is in `~/Library/Application Support/ProIngest/Models`; note how long it took.
   The window stays responsive meanwhile. Start a new conversation and ask "How do I export an ALE
   from Resolve?": the answer cites manual page 4248.
+- [ ] **Color facts and inspecting a frame (2026-12-04, ASSISTANT_TASKS phase 11, V16 to V18).**
+  (1) Ask "why do the colors look wrong on SHOT3008?" on a scanned turnover: the answer uses what
+  `color` and `deliverables` say (the grade's nodes, what it does, frame 1001's levels) before
+  asking for a frame from Resolve, and gives no export steps. (2) V16: render one frame of a graded
+  plate from the Deliver page with Ben's usual settings as an EXR; `inspect_frame` places it by its
+  timecode and says how it compares. (3) V17: File > Export > Current Frame as Still (manual
+  p. 359) of the same frame; compare the two, and record in ASSISTANT_PLAN 4 whether the still
+  carries the grade and the output transform. (4) V18, turnover170: apply the exported C2153 CLFs
+  to an ungraded copy of the clip in Resolve (Process Node LUTs in ACES AP0 Linear) and run
+  `inspect_frame` on a frame of it: like ProIngest means the export left part of the grade out;
+  like Ben's render means ProIngest reads the files wrongly (OQ-121). (5) The qc ingest log's Shots
+  sheet has the Color column, readable in Numbers.
