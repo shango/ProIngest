@@ -17,6 +17,7 @@ interrupted by a crash leaves the previous batch rather than half of this one.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -37,15 +38,18 @@ class AutoSaver(QObject):
     saved = Signal(object)
     """The `Path` written. The status bar says so; nothing else listens yet."""
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, held: Callable[[], bool] = lambda: False) -> None:
         super().__init__(parent)
+        self._held = held
+        """True while something else may be writing the batch file, off this thread: the
+        debounce then waits again rather than write the same `.part` (review, 2026-11-11)."""
         self._batch: Batch | None = None
         self._path: Path | None = None
         self._pending = False
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(DELAY_MS)
-        self._timer.timeout.connect(self.flush)
+        self._timer.timeout.connect(self._fire)
 
     @property
     def pending(self) -> bool:
@@ -86,6 +90,12 @@ class AutoSaver(QObject):
         """Something changed. Restart the wait rather than adding a second one."""
         self._pending = True
         self._timer.start()
+
+    def _fire(self) -> None:
+        if self._held():
+            self._timer.start()
+        else:
+            self.flush()
 
     def flush(self) -> bool:
         """Write now, if there is anything to write and anywhere to write it.

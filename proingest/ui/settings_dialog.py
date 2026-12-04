@@ -19,6 +19,9 @@ typing, not a person asking for a height of zero.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -32,6 +35,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -56,6 +60,39 @@ leaves the setting alone."""
 
 LINES_HEIGHT = 96
 
+LIST_HEIGHT = 240
+"""Tall enough to show a dozen columns of the metadata CSV list at once; it scrolls past that."""
+
+CHECKED_TEXT = ("app.show_pattern",)
+"""Text fields whose value `settings_form.text_problem` checks as it is typed."""
+
+PROBLEM_COLOR = "#cf5a52"
+"""The error dot's red, as the shot list's unrecognized In or Out uses."""
+
+CHECKED_FORM = ("rules.target_resolution", "rules.max_duration_frames")
+"""Fields with a line under them for `settings_form.form_problems`."""
+
+RECHECKED_BY = ("rules.target_resolution", "rules.min_duration_frames", "rules.max_duration_frames")
+"""The editors whose change can change a `form_problems` answer."""
+
+INSTALL_MODEL = "Install Model..."
+REMOVE_MODEL = "Remove Model"
+MODEL_FILES = "Ask model (*.proingest-model)"
+REMOVE_QUESTION = (
+    "Remove Ask's model? Ask is gone until a model is installed again, which copies about 20 GB."
+)
+
+
+@dataclass(frozen=True)
+class AskHooks:
+    """The Ask section's two buttons, which act at once rather than on Apply: each is a
+    20 GB copy or delete, not a preference (ASSISTANT_PLAN 5.4). The window does both."""
+
+    model_line: str
+    installed: bool
+    install: Callable[[Path], None]
+    remove: Callable[[], None]
+
 
 class SettingsDialog(QDialog):
     """The page, opened modally over the window.
@@ -65,7 +102,13 @@ class SettingsDialog(QDialog):
     caller then writes to is the caller's business (`MainWindow.open_settings`).
     """
 
-    def __init__(self, app: AppSettings, rules: qc.RuleSettings, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        app: AppSettings,
+        rules: qc.RuleSettings,
+        parent: QWidget | None = None,
+        ask: AskHooks | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setObjectName("settings_dialog")
@@ -75,8 +118,13 @@ class SettingsDialog(QDialog):
         self._app = app
         self._rules = rules
         self._values = settings_form.to_values(app, rules)
+        self._ask = ask
+        if ask is not None:
+            self._values["readonly.ask_model"] = ask.model_line
         self._editors: dict[str, QWidget] = {}
-        self._sections = settings_form.sections()
+        self._problems: dict[str, QLabel] = {}
+        """The line under each `CHECKED_FORM` field."""
+        self._sections = settings_form.sections(ask=ask is not None)
 
         self.list = QListWidget(self)
         self.list.setObjectName("settings_sections")
@@ -106,6 +154,14 @@ class SettingsDialog(QDialog):
         layout.addLayout(columns, 1)
         layout.addWidget(self.buttons)
 
+        for key in RECHECKED_BY:
+            changed = self._editors[key]
+            if isinstance(changed, QSpinBox):
+                changed.valueChanged.connect(self._recheck)
+            elif isinstance(changed, QLineEdit):
+                changed.textChanged.connect(self._recheck)
+        self._recheck()
+
     # --- building -----------------------------------------------------------------
 
     def _page(self, section: settings_form.Section) -> QWidget:
@@ -119,13 +175,55 @@ class SettingsDialog(QDialog):
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for field in section.fields:
-            form.addRow(field.label, self._editor(field))
+            widget = self._editor(field)
+            form.addRow(
+                field.label, self._with_problem(field.key, widget) if field.key in CHECKED_FORM else widget
+            )
             if field.help:
                 form.addRow("", self._note(field.help))
         layout.addLayout(form)
+        if section.title == settings_form.ASK and self._ask is not None:
+            layout.addLayout(self._ask_buttons(self._ask))
         layout.addStretch(1)
         page.setEnabled(section.enabled)
         return page
+
+    def _ask_buttons(self, ask: AskHooks) -> QHBoxLayout:
+        row = QHBoxLayout()
+        self.install_button = QPushButton(INSTALL_MODEL, self)
+        self.install_button.clicked.connect(self._install_model)
+        self.remove_button = QPushButton(REMOVE_MODEL, self)
+        self.remove_button.setEnabled(ask.installed)
+        self.remove_button.clicked.connect(self._remove_model)
+        row.addWidget(self.install_button)
+        row.addWidget(self.remove_button)
+        row.addStretch(1)
+        return row
+
+    def _install_model(self) -> None:
+        chosen = self.ask_model_file()
+        if chosen is not None and self._ask is not None:
+            self._ask.install(chosen)
+            self.install_button.setEnabled(False)
+            self.remove_button.setEnabled(False)
+
+    def _remove_model(self) -> None:
+        if self._ask is not None and self.confirm_remove():
+            self._ask.remove()
+            self.remove_button.setEnabled(False)
+            editor = self._editors.get("readonly.ask_model")
+            if isinstance(editor, QLabel):
+                editor.setText("No model is installed")
+
+    def ask_model_file(self) -> Path | None:
+        """Overridden in tests, which cannot answer a native modal dialog."""
+        chosen, _ = QFileDialog.getOpenFileName(self, INSTALL_MODEL, "", MODEL_FILES)
+        return Path(chosen) if chosen else None
+
+    def confirm_remove(self) -> bool:
+        """Overridden in tests."""
+        answer = QMessageBox.question(self, REMOVE_MODEL, REMOVE_QUESTION)
+        return answer == QMessageBox.StandardButton.Yes
 
     def _note(self, text: str) -> QLabel:
         label = QLabel(text, self)
@@ -140,6 +238,9 @@ class SettingsDialog(QDialog):
         if field.kind == "int":
             spin = QSpinBox(self)
             spin.setRange(field.minimum, field.maximum)
+            # No stepper arrows: once the theme styles a spin box Qt draws its buttons
+            # without arrows. Typing, the wheel and the arrow keys still step it.
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             spin.setValue(int(value or 0))
             widget = spin
         elif field.kind == "resolution":
@@ -151,6 +252,11 @@ class SettingsDialog(QDialog):
             block.setPlainText(_lines_of(dict(value or {})))
             block.setFixedHeight(LINES_HEIGHT)
             widget = block
+        elif field.kind == "list":
+            block = QPlainTextEdit(self)
+            block.setPlainText("\n".join(value or ()))
+            block.setFixedHeight(LIST_HEIGHT)
+            widget = block
         elif field.kind == "choice":
             box = QComboBox(self)
             box.addItems(field.options)
@@ -160,10 +266,63 @@ class SettingsDialog(QDialog):
             widget = self._folder_editor(str(value or ""))
         elif field.kind == "readonly":
             widget = self._readonly(str(value or ""))
+        elif field.key in CHECKED_TEXT:
+            widget = self._checked_editor(field.key, str(value or ""))
         else:
             widget = QLineEdit(str(value or ""), self)
         self._editors[field.key] = widget
         return widget
+
+    def _checked_editor(self, key: str, current: str) -> QWidget:
+        """A text field with what is wrong with it shown under it as it is typed.
+
+        The value is still simply absent from Apply while it is wrong, as a half typed
+        resolution is; the line says why, because a pattern that will not compile is not
+        visibly unfinished the way `3840` is (review, 2026-11-08).
+        """
+        box = QWidget(self)
+        edit = QLineEdit(current, box)
+        problem = QLabel(box)
+        problem.setObjectName("settings_problem")
+        problem.setWordWrap(True)
+        problem.setStyleSheet(f"color: {PROBLEM_COLOR};")
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(edit)
+        layout.addWidget(problem)
+
+        def show(text: str) -> None:
+            said = settings_form.text_problem(key, text.strip())
+            problem.setText(f"{said}. Apply keeps the pattern in use." if said else "")
+            problem.setVisible(bool(said))
+
+        edit.textChanged.connect(show)
+        show(current)
+        return box
+
+    def _with_problem(self, key: str, widget: QWidget) -> QWidget:
+        """An editor with a line under it for what `_recheck` finds. The editor itself
+        stays registered, so it reads back as any other."""
+        box = QWidget(self)
+        widget.setParent(box)
+        problem = QLabel(box)
+        problem.setObjectName("settings_problem")
+        problem.setWordWrap(True)
+        problem.setStyleSheet(f"color: {PROBLEM_COLOR};")
+        problem.setVisible(False)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(widget)
+        layout.addWidget(problem)
+        self._problems[key] = problem
+        return box
+
+    def _recheck(self) -> None:
+        found = settings_form.form_problems(self._read_all())
+        for key, problem in self._problems.items():
+            said = found.get(key, "")
+            problem.setText(f"{said}. Apply keeps the values in use." if said else "")
+            problem.setVisible(bool(said))
 
     def _folder_editor(self, current: str) -> QWidget:
         """A path and a chooser beside it. The path stays typable: a person who knows
@@ -181,7 +340,7 @@ class SettingsDialog(QDialog):
 
     def _readonly(self, text: str) -> QWidget:
         """A value the tool states rather than takes. Selectable, because the reason to
-        read it is usually to paste it into a message to the colourist."""
+        read it is usually to paste it into a message to the colorist."""
         label = QLabel(text, self)
         label.setObjectName("settings_readonly")
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -206,6 +365,13 @@ class SettingsDialog(QDialog):
         already set: a half typed resolution changes nothing instead of becoming a
         number nobody asked for.
         """
+        read = self._read_all()
+        for key in settings_form.form_problems(read):
+            for refused in settings_form.REFUSED_WITH.get(key, (key,)):
+                read.pop(refused, None)
+        return read
+
+    def _read_all(self) -> dict[str, Any]:
         read: dict[str, Any] = {}
         for section in self._sections:
             if not section.enabled:
@@ -230,6 +396,8 @@ def _read(field: settings_form.Field, widget: QWidget) -> Any:
     if isinstance(widget, QComboBox):
         return widget.currentText()
     if isinstance(widget, QPlainTextEdit):
+        if field.kind == "list":
+            return [line.strip() for line in widget.toPlainText().splitlines() if line.strip()]
         return _map_of(widget.toPlainText())
     edit = widget if isinstance(widget, QLineEdit) else widget.findChild(QLineEdit)
     if edit is None:
@@ -237,7 +405,8 @@ def _read(field: settings_form.Field, widget: QWidget) -> Any:
     if field.kind == "resolution":
         matched = RESOLUTION_PATTERN.match(edit.text())
         return (int(matched.group(1)), int(matched.group(2))) if matched else None
-    return edit.text().strip()
+    text = edit.text().strip()
+    return None if settings_form.text_problem(field.key, text) else text
 
 
 def _lines_of(mapping: dict[str, str]) -> str:

@@ -18,7 +18,7 @@ than assuming: the hint says what to do, the editor does it in the cell.
 Ordering is the batch's own: what the batch says first, then each turnover, then the
 rows in list order with their deliverables. Not sorted by severity, because the dock is
 read next to the list and the two agreeing about where a shot is worth more than the
-errors being at the top of a table that is already coloured by severity.
+errors being at the top of a table that is already colored by severity.
 """
 
 from __future__ import annotations
@@ -26,9 +26,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTreeWidget, QTreeWidgetItem, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QMenu,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QWidget,
+)
 
 from proingest.core.models import Batch, QCResult, ShotRow
 
@@ -57,6 +64,9 @@ SEVERITY_COLORS = {
     "info": QColor("#868d9a"),
 }
 """The same three the shot list paints its dots with (UI_SPEC section 3)."""
+
+ASK_ABOUT_THIS = "Ask about this"
+"""The Issues dock's and the shot list's right-click entry when Ask is there."""
 
 BATCH_SCOPE = "Batch"
 """What the Shot column says for a result about the batch rather than about a shot."""
@@ -103,9 +113,17 @@ class IssuesDock(QTreeWidget):
     read the messages does not drag the list along behind it.
     """
 
+    ask_requested = Signal(object)
+    """An `Issue` whose Ask about this was chosen (ASSISTANT_PLAN 6.1)."""
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("issues_dock")
+        self.ask_enabled = False
+        """Whether the right-click menu offers Ask about this: only with Ask's tab."""
+        self._issues: list[Issue] = []
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_menu)
         self.setColumnCount(len(COLUMNS))
         self.setHeaderLabels(list(COLUMNS))
         self.setRootIsDecorated(False)
@@ -117,13 +135,13 @@ class IssuesDock(QTreeWidget):
             self.setColumnWidth(column, width)
         self.header().setSectionResizeMode(COLUMNS.index("Message"), QHeaderView.ResizeMode.Stretch)
         self.itemActivated.connect(self._activated)
-        self.itemDoubleClicked.connect(self._activated)
         self._rows: list[ShotRow | None] = []
 
     def show_batch(self, batch: Batch) -> None:
         """Rebuild from the batch as it stands now."""
         self.clear()
         self._rows = []
+        self._issues = []
         for issue in issues_for(batch):
             item = QTreeWidgetItem(
                 [
@@ -134,12 +152,13 @@ class IssuesDock(QTreeWidget):
                     FIX_HINTS.get(issue.result.rule_id, ""),
                 ]
             )
-            colour = SEVERITY_COLORS.get(issue.result.severity)
-            if colour is not None:
-                item.setForeground(COLUMNS.index("Severity"), QBrush(colour))
+            color = SEVERITY_COLORS.get(issue.result.severity)
+            if color is not None:
+                item.setForeground(COLUMNS.index("Severity"), QBrush(color))
             item.setToolTip(COLUMNS.index("Message"), issue.result.message)
             item.setData(0, Qt.ItemDataRole.UserRole, len(self._rows))
             self._rows.append(issue.row)
+            self._issues.append(issue)
             self.addTopLevelItem(item)
 
     @property
@@ -174,9 +193,37 @@ class IssuesDock(QTreeWidget):
         self.scrollToItem(fallback)
         return True
 
+    def select_row(self, row: ShotRow) -> bool:
+        """Select the first line about this shot: what clicking its status dot lands on
+        (UI_SPEC section 3). Identity, not equality, as in `_activated`. Selects nothing
+        when the shot has no line here."""
+        for position in range(self.topLevelItemCount()):
+            item = self.topLevelItem(position)
+            index = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+            if item is not None and index is not None and self._rows[index] is row:
+                self.setCurrentItem(item)
+                self.scrollToItem(item)
+                return True
+        return False
+
     def _activated(self, item: QTreeWidgetItem, _column: int = 0) -> None:
         """Ask for the shot this result is about, if it is about one."""
         position = item.data(0, Qt.ItemDataRole.UserRole)
         row = self._rows[position] if position is not None else None
         if row is not None:
             self.row_activated.emit(row)
+
+    def menu_for(self, item: QTreeWidgetItem | None) -> QMenu | None:
+        """Ask about this, for a finding; built apart from showing it so a test can use it."""
+        position = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        if not self.ask_enabled or position is None:
+            return None
+        issue = self._issues[position]
+        menu = QMenu(self)
+        menu.addAction(ASK_ABOUT_THIS).triggered.connect(lambda: self.ask_requested.emit(issue))
+        return menu
+
+    def _show_menu(self, pos: QPoint) -> None:
+        menu = self.menu_for(self.itemAt(pos))
+        if menu is not None:
+            menu.exec(self.viewport().mapToGlobal(pos))

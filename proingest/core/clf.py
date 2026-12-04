@@ -1,8 +1,8 @@
-"""Ben's final EDL, which is the cut, and a shot's colour chain from its AMF.
+"""Ben's final EDL, which is the cut, and a shot's color chain from its AMF.
 
-COLOR_AND_FORMAT section 1. Colour is decided before the tool runs. Since 2026-09-28
+COLOR_AND_FORMAT section 1. Color is decided before the tool runs. Since 2026-09-28
 (user) Ben's session hands over the final EDL, which is **the cut** (the approved In/Out
-of every event), and one AMF per event with the CLFs it names, which is **the colour**
+of every event), and one AMF per event with the CLFs it names, which is **the color**
 (`core/amf.py`). The EDL's `*ASC_SOP` lines, if any, are no longer read. This module keeps
 its name: it is still where the session's cut is read, and `ShotColor` is where a shot's
 chain is put together.
@@ -29,7 +29,7 @@ from pathlib import Path
 
 import PyOpenColorIO as ocio
 
-from proingest.core import color, frames, naming
+from proingest.core import color, frames
 from proingest.core.models import (
     FrameRate,
     GradeLook,
@@ -52,7 +52,7 @@ class ClfError(RuntimeError):
 
 @dataclass(frozen=True)
 class ConformEvent:
-    """One event of the colour session's final EDL.
+    """One event of the color session's final EDL.
 
     Source and record values are frames at the EDL's rate, and both ranges are
     inclusive: an EDL's own out timecode is the first frame after the cut and it is
@@ -114,10 +114,10 @@ class ConformEvent:
 
 @dataclass(frozen=True)
 class ShotColor:
-    """One shot's colour, in the form that survives a pickle to a worker process.
+    """One shot's color, in the form that survives a pickle to a worker process.
 
     A render job is self contained (`planner.DeliverableJob`), so what a worker needs to
-    know about colour travels on it. That rules out holding an `ocio` object: it does not
+    know about color travels on it. That rules out holding an `ocio` object: it does not
     pickle, and a transform built in the parent could not cross a spawn boundary anyway.
     What crosses is names and paths, which are plain data.
 
@@ -126,11 +126,15 @@ class ShotColor:
     """
 
     source_encoding: str | None = None
-    """The colour space the AMF's input transform converts from, or None (QC-046, QC-047).
+    """The color space the AMF's input transform converts from, or None (QC-046, QC-047).
     Nothing renders without it."""
 
     source_encoding_origin: SourceEncodingOrigin | None = None
     """Which carrier named it, carried so the delivered EXR header can say."""
+
+    csv_input_color_space: str = ""
+    """The CSV's `Input Color Space` as written, for the EXR header beside the encoding it
+    was read as (`ShotRow.csv_input_color_space`)."""
 
     looks: tuple[GradeLook, ...] = ()
     """The AMF's looks in order: the Reference Gamut Compress, then the CLF nodes."""
@@ -143,19 +147,23 @@ class ShotColor:
     """What the AMF's output transform resolved to: where a reference is viewed."""
 
     def plate_transforms(self) -> list[ocio.Transform]:
-        """The plate branch: into ACES2065-1, the looks in order, out to ACEScg.
+        """Into ACES2065-1, the looks in order, out to ACEScg: the scene linear chain.
 
-        One leg when there is no look, which is the same pixels in one transform.
+        One leg when there is no look, which is the same pixels in one transform. A CLF
+        made for Rec.709 code values (`GradeLook.on_source`) comes first, on the source's
+        own pixels. A plate goes on through `view_transforms` since 2026-11-06 (user).
         """
         if self.source_encoding is None:
             raise ClfError(
                 f"no source encoding: nothing turns these pixels into {color.ACES} "
                 f"or {color.PLATE_SPACE}. QC-046 and QC-047 report this before a render"
             )
-        if not self.looks:
-            return [color.input_transform(self.source_encoding)]
-        legs: list[ocio.Transform] = [color.to_aces(self.source_encoding)]
-        for look in self.looks:
+        legs = self._source_legs()
+        scene = [look for look in self.looks if not look.on_source]
+        if not scene:
+            return [*legs, color.input_transform(self.source_encoding)]
+        legs.append(color.to_aces(self.source_encoding))
+        for look in scene:
             if look.kind == "look":
                 legs.append(color.look_transform(look.name))
             elif look.kind == "cdl":
@@ -165,19 +173,65 @@ class ShotColor:
         legs.append(color.to_plate())
         return legs
 
-    def view_transforms(self) -> list[ocio.Transform]:
-        """The view branch: the plate branch, then the AMF's output transform.
+    def passes_through(self) -> bool:
+        """Whether the plate keeps the source's code values: a display referred source, a
+        Rec.709 clip among them (user, 2026-11-25), seen through the very view it was made
+        for, with no look in ACES2065-1. The view undone and done again is nothing.
 
-        The two branches share everything up to linear ACEScg, which is why this is the
-        plate chain plus one leg rather than a chain of its own.
+        One answer for the render (`view_transforms`) and the audit line (QC-048), so the
+        record cannot describe a chain the plate did not go through.
+        """
+        return (
+            self.display is not None
+            and self.view is not None
+            and self.source_encoding == color.inverse_view(self.display, self.view)
+            and all(look.on_source for look in self.looks)
+        )
+
+    @property
+    def graded(self) -> bool:
+        """Whether the colorist left this clip a grade: the rule `Grade.graded` reads."""
+        return any(look.kind in ("clf", "cdl") for look in self.looks)
+
+    def lifted(self) -> bool:
+        """Whether the output goes on from gamma 2.2 to `color.LIFTED_GAMMA` (user, 2026-12-01).
+
+        Only a graded clip, since the lift matches Ben's Resolve export of a grade. Only
+        through `color.DEFAULT_VIEW`'s display, whose transfer is the 2.2 the lift starts from.
+        Never a source that `passes_through`, whose code values are kept exactly.
+        """
+        return self.graded and self.display == color.DEFAULT_VIEW[0] and not self.passes_through()
+
+    def view_transforms(self) -> list[ocio.Transform]:
+        """The scene linear chain, then the AMF's output transform: a plate and a reference.
+
+        Everything up to linear ACEScg is shared with `plate_transforms`, which is why
+        this is that chain plus one leg rather than a chain of its own. A source that
+        `passes_through` gets its Rec.709 CLFs alone, or no transform at all: its code
+        values exactly, in half the time of the round trip. A graded clip ends with
+        `color.gamma_lift` (`lifted`).
         """
         if self.display is None or self.view is None:
             raise ClfError("no output transform: the clip's AMF names none the config has (QC-079)")
-        return [*self.plate_transforms(), color.output_transform(self.display, self.view)]
+        if self.passes_through():
+            return self._source_legs()
+        chain = [*self.plate_transforms(), color.output_transform(self.display, self.view)]
+        return [*chain, color.gamma_lift()] if self.lifted() else chain
+
+    def _source_legs(self) -> list[ocio.Transform]:
+        """The CLFs made for Rec.709 code values, which only a Rec.709 source has."""
+        legs: list[ocio.Transform] = [
+            color.clf_transform(Path(look.name)) for look in self.looks if look.on_source
+        ]
+        if legs and not color.is_rec709_render(self.source_encoding or ""):
+            raise ClfError(
+                f"a CLF made for Rec.709 code values cannot be applied to {self.source_encoding} (QC-076)"
+            )
+        return legs
 
 
 def resolved_encoding(row: ShotRow) -> str | None:
-    """The colour space this row's AMF named, or None when it names none the config has."""
+    """The color space this row's AMF named, or None when it names none the config has."""
     if row.source_encoding is None:
         return None
     try:
@@ -187,7 +241,7 @@ def resolved_encoding(row: ShotRow) -> str | None:
 
 
 def has_grade(row: ShotRow) -> bool:
-    """Whether the colourist left this row a grade: a CLF in its AMF. QC-009 asks."""
+    """Whether the colorist left this row a grade: a CLF in its AMF. QC-009 asks."""
     return row.grade is not None and row.grade.graded
 
 
@@ -231,21 +285,25 @@ class ColorSession:
             if event.clip_name:
                 if event.clip_stem.casefold() == stem:
                     found.append(event)
-            elif span is not None and span[0] <= event.source_in <= event.used_out <= span[1]:
-                found.append(event)
+            elif span is not None and row.media is not None:
+                day = frames.frames_per_day(row.media.rate.as_float())
+                first = frames.unwrap(event.source_in, span[0], day)
+                last = frames.unwrap(event.used_out, span[0], day)
+                if span[0] <= first <= last <= span[1]:
+                    found.append(event)
         return found
 
 
 def _timecode_span(media: MediaInfo | None) -> tuple[int, int] | None:
-    """The first and last source timecode frame the file holds, or None when it states none."""
+    """The first and last source timecode frame the file holds, or None when it states none.
+    The last runs past a day's frames for a clip that crosses midnight; `frames.unwrap` reads
+    an event's timecode on the same count."""
     if media is None or media.start_timecode is None:
         return None
     return media.start_timecode, media.start_timecode + media.frame_count - 1
 
 
-def load_session(
-    edl_path: Path, rate: FrameRate, show_pattern: str = naming.DEFAULT_SHOW_PATTERN
-) -> ColorSession:
+def load_session(edl_path: Path, rate: FrameRate) -> ColorSession:
     """Read the final EDL. It is the whole session as far as this tool is concerned."""
     return ColorSession(edl_path=edl_path, events=read_final_edl(edl_path, rate))
 
@@ -253,15 +311,22 @@ def load_session(
 def shot_color(row: ShotRow) -> ShotColor:
     """What this row's deliverables are rendered through, read off the row alone.
 
-    A planned row and a reopened batch resolve their colour the same way, from what the
+    A planned row and a reopened batch resolve their color the same way, from what the
     scan put on the row out of its AMF.
     """
     grade = row.grade
     shown = (grade.display, grade.view) if grade is not None and grade.display and grade.view else None
+    encoding = resolved_encoding(row)
+    if grade is None and encoding is not None:
+        # No AMF names an output transform, so a display referred source, a Rec.709 clip
+        # (user, 2026-11-25), stays in its own display rather than DEFAULT_VIEW's: the plate
+        # keeps its code values and the EXR header names the transfer they are in.
+        shown = color.view_undone(encoding)
     display, view = shown or color.DEFAULT_VIEW
     return ShotColor(
-        source_encoding=resolved_encoding(row),
+        source_encoding=encoding,
         source_encoding_origin=row.source_encoding_origin,
+        csv_input_color_space=row.csv_input_color_space,
         looks=grade.looks if grade is not None else (),
         amf=grade.amf.name if grade is not None else "",
         display=display,
@@ -276,20 +341,29 @@ def approved_in_out(event: ConformEvent, media: MediaInfo) -> InOut:
     and what the EDL's source In counts from (turnover097's events 008 and 015). QC-028 says
     the file has none; the cut is taken as the timeline has it (user, 2026-10-07).
     """
-    start = media.start_frame + (event.source_in - (media.start_timecode or 0))
+    start_tc = media.start_timecode or 0
+    day = frames.frames_per_day(media.rate.as_float())
+    start = media.start_frame + (frames.unwrap(event.source_in, start_tc, day) - start_tc)
     return InOut(start, start + event.duration - 1)
 
 
 def read_final_edl(path: Path, rate: FrameRate) -> list[ConformEvent]:
-    """Parse the colour session's final EDL into events, in file order.
+    """Parse the color session's final EDL into events, in file order.
 
     Video events only: an audio only event conforms nothing, and an EDL that carries
     both has the picture event for the same cut anyway.
     """
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        data = path.read_bytes()
     except OSError as exc:
         raise ColorSessionError(f"could not read {path}: {exc}") from exc
+    try:
+        # `-sig` drops a byte order mark, which otherwise hides event 001 from `_EVENT_HEAD`.
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # An EDL saved on Windows in its code page: decoding it as UTF-8 and dropping what
+        # failed turned `Café.mov` into `Caf.mov` (review, 2026-11-11).
+        text = data.decode("cp1252", errors="replace")
 
     events: list[ConformEvent] = []
     pending: _Event | None = None
@@ -302,7 +376,11 @@ def read_final_edl(path: Path, rate: FrameRate) -> list[ConformEvent]:
                 continue
             if pending is not None:
                 _place(events, pending.build(path, rate))
-            pending = _Event(head) if _is_video(head["channel"]) else None
+            # The second line of a transition: the first was the outgoing clip.
+            outgoing = (
+                pending.head if pending is not None and pending.head["event"] == head["event"] else None
+            )
+            pending = _Event(head, outgoing) if _is_video(head["channel"]) else None
             continue
         if pending is not None:
             pending.comment(line)
@@ -326,8 +404,15 @@ _EVENT_HEAD = re.compile(
 )
 _TIMECODE = re.compile(r"\d{1,2}:\d{2}:\d{2}[:;]\d{2}")
 _FROM_CLIP = re.compile(r"^\*\s*FROM CLIP NAME:\s*(?P<name>.+?)\s*$", re.IGNORECASE)
-_MOTION = re.compile(r"^M2\s+\S+\s+(?P<speed>-?\d+(?:\.\d+)?)\s+")
+_TO_CLIP = re.compile(r"^\*\s*TO CLIP NAME:\s*(?P<name>.+?)\s*$", re.IGNORECASE)
+"""The incoming clip of a transition. Under a dissolve's incoming event `FROM CLIP NAME` names
+the outgoing clip, so this one names the event (review, 2026-11-08)."""
+_MOTION = re.compile(
+    r"^M2\s+(?P<reel>\S+)\s+(?P<speed>-?\d+(?:\.\d+)?)\s+(?P<entry>\d{1,2}:\d{2}:\d{2}[:;]\d{2})"
+)
 """A motion effect: `M2   AX   000.0   00:00:40:10`, reel, speed in frames a second, entry."""
+BLACK_REELS = frozenset({"BL", "BLACK"})
+"""CMX's reel for black: the far side of a fade, which conforms nothing."""
 
 
 def _same_event_audio(pending: _Event | None, head: re.Match[str]) -> bool:
@@ -343,33 +428,38 @@ def _is_video(channel: str) -> bool:
 class _Event:
     """One event under construction: the head line, then the comments under it."""
 
-    def __init__(self, head: re.Match[str]) -> None:
+    def __init__(self, head: re.Match[str], outgoing: re.Match[str] | None = None) -> None:
         self.head = head
+        self.outgoing = outgoing
+        """The transition's first line, the outgoing clip held for no frames, when this is its second."""
         self.clip_name = ""
-        self.speed: float | None = None
+        self.named_by_to = False
+        self.motions: list[re.Match[str]] = []
 
     def comment(self, line: str) -> None:
         from_clip = _FROM_CLIP.match(line)
+        to_clip = _TO_CLIP.match(line)
         motion = _MOTION.match(line)
         if motion is not None:
-            self.speed = float(motion["speed"])
-        elif from_clip is not None:
+            self.motions.append(motion)
+        elif to_clip is not None:
+            self.clip_name, self.named_by_to = to_clip["name"], True
+        elif from_clip is not None and not self.named_by_to:
             self.clip_name = from_clip["name"]
 
     def build(self, path: Path, rate: FrameRate) -> list[ConformEvent]:
-        """The event, or nothing for a zero-length one: the outgoing side of a dissolve
-        is written as a cut that covers no frames, and it conforms nothing."""
+        """The event, or nothing for a zero-length one or black: the outgoing side of a
+        dissolve is written as a cut that covers no frames, the far side of a fade is the reel
+        `BL`, and neither conforms anything or takes a place on the timeline."""
         head = self.head
-        found = _TIMECODE.findall(head["rest"])
-        if len(found) < 4:
-            raise ColorSessionError(f"{path}: event {head['event']} states {len(found)} timecodes, not four")
-        try:
-            times = [frames.timecode_to_frames(value, rate.as_float()) for value in found[-4:]]
-        except ValueError as exc:
-            raise ColorSessionError(f"{path}: event {head['event']} has {exc}") from exc
-        source_in, source_out, record_in, record_out = times
-        if source_out <= source_in:
+        source_in, source_out, record_in, record_out = _times(path, head, rate)
+        day = frames.frames_per_day(rate.as_float())
+        # An event that runs through midnight ends on the next day's clock (review, 2026-11-11).
+        source_out = frames.unwrap(source_out, source_in, day)
+        record_out = frames.unwrap(record_out, record_in, day)
+        if source_out <= source_in or head["reel"].upper() in BLACK_REELS:
             return []
+        speed = self._speed(path, rate, source_in)
         return [
             ConformEvent(
                 event_id=head["event"],
@@ -379,7 +469,55 @@ class _Event:
                 source_out=source_out - 1,
                 record_in=record_in,
                 record_out=record_out - 1,
-                speed=self.speed,
-                freeze=self.speed == 0,
+                speed=speed,
+                freeze=speed == 0,
             )
         ]
+
+    def _speed(self, path: Path, rate: FrameRate, source_in: int) -> float | None:
+        """This event's M2, of those under it.
+
+        Under a dissolve the outgoing clip's M2 follows the incoming event too, and Resolve
+        writes the reel `Master` for every camera clip, so the reel cannot say whose it is: a
+        frozen clip dissolving out froze the one coming in (review, 2026-11-11). The M2's
+        entry is the source In of the line it moves, so it is this event's when it is this
+        event's source In, the outgoing clip's when it is the outgoing line's, and the reel
+        decides only when the entry is both or neither."""
+        outgoing_in = _times(path, self.outgoing, rate)[0] if self.outgoing is not None else None
+        speed = None
+        for motion in self.motions:
+            try:
+                entry = frames.timecode_to_frames(motion["entry"], rate.as_float())
+            except ValueError as exc:
+                raise ColorSessionError(
+                    _timecode_problem(path, self.head, motion["entry"], exc, rate)
+                ) from exc
+            mine, theirs = entry == source_in, entry == outgoing_in
+            if mine if mine != theirs else motion["reel"] == self.head["reel"]:
+                speed = float(motion["speed"])
+        return speed
+
+
+def _times(path: Path, head: re.Match[str], rate: FrameRate) -> list[int]:
+    """An event line's source in and out and record in and out, as frames."""
+    found = _TIMECODE.findall(head["rest"])
+    if len(found) < 4:
+        raise ColorSessionError(f"{path}: event {head['event']} states {len(found)} timecodes, not four")
+    times = []
+    for value in found[-4:]:
+        try:
+            times.append(frames.timecode_to_frames(value, rate.as_float()))
+        except ValueError as exc:
+            raise ColorSessionError(_timecode_problem(path, head, value, exc, rate)) from exc
+    return times
+
+
+def _timecode_problem(path: Path, head: re.Match[str], value: str, exc: ValueError, rate: FrameRate) -> str:
+    """A timecode the EDL cannot be read past, as a sentence. Drop-frame has no place at the
+    asserted 24, so it is said as such rather than as the QC-027 a file's timecode gets."""
+    if ";" in value:
+        return (
+            f"{path}: event {head['event']} has drop-frame timecode {value}, "
+            f"which a {rate.nominal()} fps project cannot carry"
+        )
+    return f"{path}: event {head['event']}: {exc}"

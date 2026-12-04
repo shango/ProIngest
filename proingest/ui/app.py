@@ -8,15 +8,17 @@ for a folder built from them, then the theme, then the window.
 from __future__ import annotations
 
 import logging
+import os
 import platform
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from proingest import __version__
 from proingest.core import logsetup
-from proingest.ui import paths
+from proingest.ui import background, paths
 from proingest.ui.main_window import MainWindow
 
 THEME_FILE = Path(__file__).parent / "theme.qss"
@@ -52,6 +54,40 @@ def theme() -> str:
         return ""
 
 
+PALETTE = {
+    QPalette.ColorRole.Window: "#0e0f12",
+    QPalette.ColorRole.WindowText: "#ced3db",
+    QPalette.ColorRole.Base: "#1b1e23",
+    QPalette.ColorRole.AlternateBase: "#15171b",
+    QPalette.ColorRole.Text: "#ced3db",
+    QPalette.ColorRole.Button: "#1b1e23",
+    QPalette.ColorRole.ButtonText: "#ced3db",
+    QPalette.ColorRole.ToolTipBase: "#1b1e23",
+    QPalette.ColorRole.ToolTipText: "#ced3db",
+    QPalette.ColorRole.Highlight: "#1f3c5c",
+    QPalette.ColorRole.HighlightedText: "#eef1f5",
+    QPalette.ColorRole.PlaceholderText: "#868d9a",
+    QPalette.ColorRole.Link: "#4d8fd6",
+    QPalette.ColorRole.Light: "#333944",
+    QPalette.ColorRole.Mid: "#262a31",
+    QPalette.ColorRole.Dark: "#15171b",
+}
+"""The theme's colors as a palette, for what the stylesheet does not reach: the arrows a
+spin box's buttons draw, scroll bars, a dialog Qt builds itself. Without it those take the
+platform's, which on a Mac in light mode are light gray on the near-black ground."""
+
+DISABLED_TEXT = "#5c626d"
+
+
+def dark_palette() -> QPalette:
+    palette = QPalette()
+    for role, color in PALETTE.items():
+        palette.setColor(role, QColor(color))
+    for role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(DISABLED_TEXT))
+    return palette
+
+
 def build_application(argv: list[str] | None = None) -> QApplication:
     """A QApplication with its name set, which is what the app data folder is built from.
 
@@ -60,6 +96,7 @@ def build_application(argv: list[str] | None = None) -> QApplication:
     app = QApplication(argv if argv is not None else [])
     app.setApplicationName(paths.APPLICATION_NAME)
     app.setApplicationVersion(__version__)
+    app.setPalette(dark_palette())
     app.setStyleSheet(theme())
     return app
 
@@ -90,4 +127,20 @@ def run(argv: list[str] | None = None) -> int:
     )
     window.show()
     window.check_expiry()
-    return app.exec()
+    return leave(app.exec())
+
+
+def leave(code: int) -> int:
+    """The exit code, or the process ended here when a worker thread would not stop.
+
+    A thread left running at close (`background.abandon`) would be destroyed by the
+    interpreter's own teardown, which Qt answers by aborting: a crash report on every
+    close over a hung mount (review, 2026-11-08). Ending the process without that
+    teardown is the clean exit left; the logs are flushed first, and what the thread was
+    doing never wrote under a final name (D11).
+    """
+    if not background.still_running():
+        return code
+    logging.getLogger("proingest").warning("a worker thread was still running at exit; leaving without it")
+    logging.shutdown()
+    os._exit(code)

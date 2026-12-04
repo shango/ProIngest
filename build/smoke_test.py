@@ -32,10 +32,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from proingest.core import naming  # noqa: E402
 from tests.fixtures import media as media_fixtures  # noqa: E402
 
-SHOW = "MELT"
 SHOT = "MELT0001"
+PLATE = naming.ShotIdentity(SHOT, "pl", "01")
 FRAMES = 4
 
 STEP_TIMEOUT = 600
@@ -128,7 +129,7 @@ def check_scan(executable: Path, work: Path) -> Path:
 
 
 def check_run(executable: Path, work: Path, batch: Path) -> Path:
-    """Render the batch through a real worker pool and a real colour transform.
+    """Render the batch through a real worker pool and a real color transform.
 
     Everything the tool is for passes through here: the spawn pool, ffmpeg, OpenEXR,
     OpenColorIO's built-in ACES config, and the CDL the turnover's EDL carries.
@@ -146,9 +147,14 @@ def check_run(executable: Path, work: Path, batch: Path) -> Path:
         ],
     )
 
-    shot_dir = delivery / SHOW / SHOT
-    plate = shot_dir / f"{SHOT}_pl01_raw_4k_v01"
-    expected = [plate, shot_dir / f"{SHOT}_pl01_raw_HD_v01", shot_dir / f"{SHOT}_pl01_audio_v01.wav"]
+    shot_dir = naming.shot_dir(delivery, PLATE)
+    plate = shot_dir / naming.raw_sequence_dir(PLATE, "4k", 1)
+    expected = [
+        plate,
+        shot_dir / naming.raw_sequence_dir(PLATE, "HD", 1),
+        shot_dir / naming.ref_mp4(PLATE, "HD", 1),
+        shot_dir / naming.audio_wav(PLATE, 1),
+    ]
     missing = [path for path in expected if not path.exists()]
     if missing:
         raise SmokeFailure(f"the run did not write {', '.join(p.name for p in missing)}\n{out}")

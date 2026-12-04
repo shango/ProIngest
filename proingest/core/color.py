@@ -1,16 +1,20 @@
-"""The colour transforms every deliverable is built from.
+"""The color transforms every deliverable is built from.
 
-COLOR_AND_FORMAT section 1. Colour is decided before the tool runs: the colour session in
+COLOR_AND_FORMAT section 1. Color is decided before the tool runs: the color session in
 Resolve exports one AMF per clip, naming the input transform, the looks and the output
 transform, and a CLF per corrector node of the grade (user, 2026-09-28). Nothing here
-authors colour, and nothing here is a hand written curve or matrix. Every transform comes
+authors color, and nothing here is a hand written curve or matrix. Every transform comes
 from OpenColorIO's built-in ACES config, which travels inside the wheel, or is one of the
-colourist's CLFs, which OCIO reads as they are.
+colorist's CLFs, which OCIO reads as they are.
 
 The chain, in the AMF's own order, with this module supplying each leg:
 
-    source encoding -> ACES2065-1 -> [the AMF's looks, in order] -> linear ACEScg  plate
-                                                                 -> the AMF's display  view
+    source encoding -> ACES2065-1 -> [the AMF's looks, in order] -> linear ACEScg
+                                                                 -> the AMF's display
+
+**A plate and a reference both end at the AMF's display** (user, 2026-11-06: "display
+referred, sRGB gamma 2.2"), so a plate holds what Ben's Resolve export holds. Linear ACEScg
+is the step before it, and what a reference still is delivered in.
 
 **Every look is applied in ACES2065-1**, because that is where the AMF puts them: the
 Reference Gamut Compress is a look the config defines in ACES2065-1, and each of Resolve's
@@ -25,22 +29,26 @@ too, but as a `.cube`: `view_lut` bakes it because ffmpeg is what applies it.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
+from xml.etree import ElementTree
 
 import numpy as np
 import numpy.typing as npt
 import PyOpenColorIO as ocio
 
+from proingest.core import atomic
+
 
 class ColorError(RuntimeError):
-    """A colour space that does not exist, or pixels that cannot be transformed."""
+    """A color space that does not exist, or pixels that cannot be transformed."""
 
 
 BUILTIN_CONFIG = "studio-config-v4.0.0_aces-v2.0_ocio-v2.5"
 """The config, pinned rather than tracking latest (OQ-29).
 
-ACES 2.0 because that is what the colour session runs (user, 2026-09-25; it was 1.3 until
+ACES 2.0 because that is what the color session runs (user, 2026-09-25; it was 1.3 until
 then), and matching the session matters more than being current: a dependency bump must
 not change what the references look like. Moving from the 1.3 config left the plate branch
 bit for bit the same, measured on frame 30 of `C0148.MP4`; only the view changed.
@@ -50,7 +58,8 @@ bakes into the viewing LUT.
 """
 
 PLATE_SPACE = "ACEScg"
-"""Scene linear, AP1 primaries. What a delivered EXR is, and where every CLF ends."""
+"""Scene linear, AP1 primaries. Where the chain stands before the output transform, what a
+reference still is delivered in, and what a plate was until 2026-11-06."""
 
 # There is no default source encoding, and that is deliberate. A constant lived here
 # until M4.6.1, standing in for the clip metadata nothing read yet. The encoding is a
@@ -72,7 +81,7 @@ every one of Resolve's CLFs takes it in and gives it back."""
 INTERPOLATION = ocio.INTERP_TETRAHEDRAL
 """Read from here, never re-derived, wherever a LUT is loaded or baked.
 
-The default in several tools is trilinear, it is visibly worse on saturated colour, and
+The default in several tools is trilinear, it is visibly worse on saturated color, and
 it is a one word difference that nobody notices being wrong.
 """
 
@@ -84,7 +93,7 @@ def config() -> ocio.Config:
 
 
 def check_encoding(name: str) -> None:
-    """Raise unless `name` is a colour space the pinned config knows.
+    """Raise unless `name` is a color space the pinned config knows.
 
     Worth doing at the edge rather than at the first frame, because a source encoding
     is a setting a human typed and OCIO's own failure for an unknown space arrives deep
@@ -97,7 +106,7 @@ def check_encoding(name: str) -> None:
             raise ColorError(f"{view!r} is not a view of {display!r} the tool knows")
         return
     if config().getColorSpace(name) is None:
-        raise ColorError(f"{name!r} is not a colour space the tool knows")
+        raise ColorError(f"{name!r} is not a color space the tool knows")
 
 
 _INVERSE_VIEW = ", inverse of "
@@ -107,8 +116,8 @@ def inverse_view(display: str, view: str) -> str:
     """The encoding of a display referred render: `display` seen through `view`, undone.
 
     Resolve's AMF says so with an `inverseOutputTransform` for its input transform
-    (turnover144's colour chart, 2026-10-13). It is not a colour space in the config, which
-    has no colour space for an inverse tone map, so it is written as one name here and only
+    (turnover144's color chart, 2026-10-13). It is not a color space in the config, which
+    has no color space for an inverse tone map, so it is written as one name here and only
     this module reads it back (`to_aces`, `input_transform`).
     """
     return f"{display}{_INVERSE_VIEW}{view}"
@@ -119,11 +128,61 @@ def _inverse_parts(name: str) -> tuple[str, str] | None:
     return (display, view) if separator else None
 
 
+def view_undone(name: str) -> tuple[str, str] | None:
+    """The display and view an `inverse_view` encoding undoes, or None for a color space."""
+    return _inverse_parts(name)
+
+
+REC1886_VIEW = ("Rec.1886 Rec.709 - Display", DEFAULT_VIEW[1])
+"""What a Rec.709 clip graded for a gamma 2.4 (BT.1886) monitor is a render of: Resolve's
+`Rec.709 Gamma 2.4`. Its own display, so the EXR header names the transfer its pixels are
+in (review, 2026-11-25), not `DEFAULT_VIEW`'s gamma 2.2."""
+
+REC709_DISPLAYS = frozenset({DEFAULT_VIEW[0], REC1886_VIEW[0]})
+"""The displays a Rec.709 clip's code values are read as a render for (`csv_encoding`)."""
+
+_REC709_NAME = re.compile(r"(?:itu-r\s?)?(?:rec|bt)\.?\s?709(?!\w)", re.IGNORECASE)
+_NOT_A_RENDER = re.compile(r"\blin(?:ear)?\b|log|\bhlg\b|\bpq\b|2084|2100", re.IGNORECASE)
+_GAMMA_24 = re.compile(r"2\.4|1886")
+
+
+def is_rec709_name(name: str) -> bool:
+    """Whether a name, as a person or Resolve writes it, says Rec.709 display code values:
+    it starts `Rec.709`, `Rec709`, `BT.709` or `ITU-R BT.709`, and says neither linear, log
+    nor an HDR transfer (HLG, PQ, ST 2084, Rec.2100), any of which is another case."""
+    return _REC709_NAME.match(name.strip()) is not None and _NOT_A_RENDER.search(name) is None
+
+
+def csv_encoding(name: str) -> str:
+    """What the metadata CSV's `Input Color Space` is read as, for a clip no AMF grades.
+
+    The name as written, which is a color space the config knows (`Apple Log`), except a
+    **Rec.709 clip** (user, 2026-11-25: "a pl element ... already in Rec 709 ... no color
+    correction files ... just make an exr sequence that is our standard exr, but from the
+    Rec 709 files"). Resolve's names for it, `Rec.709 (Scene)` (INCA6010, 2026-10-12),
+    `Rec.709 Gamma 2.4` and the like, are not in the config. It is read as a display's view
+    undone: `REC1886_VIEW` for a name that says 2.4 or 1886, `DEFAULT_VIEW` otherwise, the
+    way turnover144's display referred chart came in. With no AMF the plate goes out through
+    that same view (`clf.shot_color`), so it keeps its code values. A name the config knows
+    is never reinterpreted, nor one `is_rec709_name` refuses.
+    """
+    if config().getColorSpace(" ".join(name.split())) is not None or not is_rec709_name(name):
+        return name
+    return inverse_view(*(REC1886_VIEW if _GAMMA_24.search(name) else DEFAULT_VIEW))
+
+
+def is_rec709_render(encoding: str) -> bool:
+    """Whether an encoding is a Rec.709 display's view undone: the code values a
+    Rec.709 CLF can be applied to (`clf_on_source`)."""
+    undone = _inverse_parts(encoding)
+    return undone is not None and undone[0] in REC709_DISPLAYS
+
+
 def resolve_encoding(name: str) -> str:
-    """A colour space name as the config's canonical one, aliases and casing included.
+    """A color space name as the config's canonical one, aliases and casing included.
 
     Raises `ColorError` for a name the config does not know. The name comes from the
-    config itself since 2026-09-28 (`amf.colour_space_for`), so this is a check that a
+    config itself since 2026-09-28 (`amf.color_space_for`), so this is a check that a
     saved batch still names something the pinned config has, not a lookup of what a
     shooter typed.
     """
@@ -132,7 +191,7 @@ def resolve_encoding(name: str) -> str:
         return name
     known = config().getColorSpace(" ".join(name.split()))
     if known is None:
-        raise ColorError(f"{name!r} is not a colour space the tool knows")
+        raise ColorError(f"{name!r} is not a color space the tool knows")
     return str(known.getName())
 
 
@@ -188,8 +247,46 @@ def cdl_transform(numbers: tuple[float, ...], working: str) -> ocio.GroupTransfo
 
 
 def clf_transform(path: Path) -> ocio.FileTransform:
-    """One of the colourist's CLFs, as it is: ACES2065-1 in and out (Resolve's export)."""
+    """One of the colorist's CLFs, as it is: ACES2065-1 in and out (Resolve's export)."""
     return ocio.FileTransform(src=str(path), interpolation=INTERPOLATION)
+
+
+_ACES_DESCRIPTOR = re.compile(r"aces\s?2065-1|academy color encoding specification\s*$", re.IGNORECASE)
+
+
+def clf_on_source(path: Path) -> bool:
+    """Whether a CLF is applied to the source's Rec.709 code values rather than in ACES2065-1.
+
+    Read from the ProcessList's `InputDescriptor` and `OutputDescriptor` (user, 2026-11-25:
+    a Rec.709 plate still comes with a CLF). Resolve's own say `Academy Color Encoding
+    Specification (ACES2065-1)`, and a CLF that states neither is taken to be one of those:
+    False. One that says Rec.709 (`is_rec709_name`) both ways is True. Anything else, an
+    ACEScct node or a Rec.709 in and ACES out, raises `ColorError`: the tool cannot place it
+    in the chain, and applying it in the wrong space is a wrong grade that looks like one.
+    """
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError) as exc:
+        raise ColorError(f"cannot be read: {exc}") from exc
+    said = {"InputDescriptor": "", "OutputDescriptor": ""}
+    for child in root:
+        local = child.tag.rpartition("}")[2]
+        if local in said:
+            said[local] = " ".join((child.text or "").split())
+    domains = {_descriptor_domain(text) for text in said.values() if text}
+    if not domains or domains == {"aces"}:
+        return False
+    if domains == {"rec709"}:
+        return True
+    shown = " and ".join(f"{key[:-10].lower()} {text!r}" for key, text in said.items() if text)
+    raise ColorError(f"states {shown}, which the tool cannot place in the chain")
+
+
+def _descriptor_domain(text: str) -> str | None:
+    """`aces` for ACES2065-1, `rec709` for Rec.709 code values, None for anything else."""
+    if re.search(r"acesc[ctg]", text, re.IGNORECASE) is None and _ACES_DESCRIPTOR.search(text):
+        return "aces"
+    return "rec709" if is_rec709_name(text) else None
 
 
 def processor(*transforms: ocio.Transform) -> ocio.CPUProcessor:
@@ -233,18 +330,48 @@ that only shows up on the delivered reference.
 
 
 def output_transform(display: str, view: str) -> ocio.DisplayViewTransform:
-    """Linear ACEScg to the display and view the clip's AMF names: the view branch's tail.
+    """Linear ACEScg to the display and view the clip's AMF names: the chain's tail.
 
-    From the AMF since 2026-09-28 (user), so a reference is viewed the way the colour
+    From the AMF since 2026-09-28 (user), so a deliverable is seen the way the color
     session was; turnover097's AMFs name Gamma 2.2 Rec.709 through the ACES 2.0 SDR
-    100 nit rendering. The plates never see it.
+    100 nit rendering. The plates go through it too since 2026-11-06 (user).
     """
     return ocio.DisplayViewTransform(src=PLATE_SPACE, display=display, view=view)
+
+
+DISPLAY_GAMMA = 2.2
+"""The transfer of `DEFAULT_VIEW`'s display, the one every AMF so far names."""
+
+LIFTED_GAMMA = 2.35
+"""What a graded picture is re-encoded for after its output transform (user, 2026-12-01: "a
+gamma just .15 over 2.2"). Measured 2026-11-12: the plain 2.2 output sat 5/255 darker than
+Ben's Resolve export, and `Test_Media/gamma_test/INCA3001_pl02_1090_gamma2p35.exr`, the 2.2
+output raised to 2.2/2.35, closed that to 2.6/255."""
+
+
+def gamma_lift() -> ocio.ExponentTransform:
+    """Display code values for gamma `DISPLAY_GAMMA` re-encoded for `LIFTED_GAMMA`:
+    `v ** (2.2 / 2.35)`, which raises every level between black and white. Negative values
+    clamp to 0, OCIO's default for an exponent."""
+    power = DISPLAY_GAMMA / LIFTED_GAMMA
+    return ocio.ExponentTransform(value=[power, power, power, 1.0])
 
 
 HDRI_RENDER_ENCODING = "Linear Rec.709 (sRGB)"
 """What Ben renders an HDRI's timeline event in: sRGB Linear (user, 2026-10-07). The
 pre-render is not on the timeline, so no AMF or CSV row names it."""
+
+
+def is_scene_linear(name: str) -> bool:
+    """Whether a source encoding is scene linear, by the config's own `encoding` attribute:
+    ACES2065-1, ACEScg, Linear Rec.709 and the rest. Such a source reaches its reference's
+    cube through `shaper_lut`, as a pre-render does (review, 2026-11-08). False for a name
+    the config does not know, and for a display referred render's inverse view."""
+    if _inverse_parts(name) is not None:
+        return False
+    known = config().getColorSpace(" ".join(name.split()))
+    return known is not None and known.getEncoding() == "scene-linear"
+
 
 SHAPER_GAMMA = 2.4
 """A linear source reaches the cube through `x ** (1 / SHAPER_GAMMA)`, so the cube's
@@ -276,8 +403,10 @@ def view_lut(
     source encoding and the samples land where the code values are, which is the whole
     reason the view branch stays in log until the output transform.
 
-    `shaped` is for the one linear source, an HDRI's pre-render: its cube is sampled in the
-    domain `shaper_lut` leaves it in, and applied after that shaper.
+    `shaped` is for a scene linear source (`is_scene_linear`), an HDRI's pre-render or a CG
+    plate in ACEScg: its cube is sampled in the domain `shaper_lut` leaves it in, and applied
+    after that shaper. The shaper's domain ends at linear 1.0, so a highlight above that is
+    clipped in the reference, as it is on the stringout; the plate keeps it.
 
     Written to a temporary name in the same folder and renamed, so a cancelled bake
     cannot leave a short file that ffmpeg would read as a LUT.
@@ -341,7 +470,7 @@ def _uncached_config() -> ocio.Config:
 def _write_lut(destination: Path, lines: list[str]) -> Path:
     temp = destination.with_name(f".{destination.name}.part")
     temp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    temp.replace(destination)
+    atomic.replace(temp, destination)
     return destination
 
 
@@ -350,7 +479,7 @@ def _identity_grid(size: int) -> npt.NDArray[np.float32]:
 
     Red fastest is the `.cube` format's own ordering, so the array is written out in
     the order it is sampled in. One frame shaped row rather than a real image because
-    `apply` transforms a frame, and the LUT is a frame of every colour that matters.
+    `apply` transforms a frame, and the LUT is a frame of every color that matters.
     """
     axis = np.linspace(0.0, 1.0, size, dtype=np.float32)
     grid = np.empty((1, size**3, 3), dtype=np.float32)

@@ -1,6 +1,6 @@
 """The shot list itself: the view, its two line cells, and the search filter.
 
-UI_SPEC section 2. The view is thin on purpose - what a cell says and what colour it is
+UI_SPEC section 2. The view is thin on purpose - what a cell says and what color it is
 are the model's answers (`ui/shot_model.py`), and what is left here is how a row is
 drawn, which rows are shown, and what typing into one does.
 
@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from proingest.core.frames import ParsedInput
 from proingest.core.models import ShotRow, Turnover
+from proingest.ui.issues import ASK_ABOUT_THIS
 from proingest.ui.shot_model import (
     COLUMNS,
     DOT_COLORS,
@@ -60,11 +61,12 @@ from proingest.ui.shot_model import (
     PROGRESS_ROLE,
     SECONDARY_ROLE,
     SHOT,
+    STATUS,
     RowState,
     ShotListModel,
 )
 
-SECONDARY_COLOR = QColor("#5c626d")
+SECONDARY_COLOR = QColor("#868d9a")
 SECONDARY_SCALE = 0.85
 """The demoted line is smaller and dimmer, never hidden (section 2)."""
 
@@ -98,6 +100,14 @@ def source_of(index: ModelIndex) -> tuple[ShotListModel, ModelIndex]:
     return cast(ShotListModel, model), index
 
 
+def _reading_order(index: ModelIndex) -> tuple[int, int, int]:
+    """(turnover, shot, column) for a proxy index; a heading reads before its shots."""
+    parent = index.parent()
+    if not parent.isValid():
+        return (index.row(), -1, index.column())
+    return (parent.row(), index.row(), index.column())
+
+
 def scrolled_by(widget: QWidget | None) -> int:
     """How far right the view holding a cell has scrolled, or zero if it cannot.
 
@@ -110,7 +120,7 @@ def scrolled_by(widget: QWidget | None) -> int:
 def show_parse(editor: QLineEdit, parsed: ParsedInput) -> None:
     """Section 5's inline red text, while the editor is still open.
 
-    It colours what was typed rather than replacing it: the editor has to be able to see
+    It colors what was typed rather than replacing it: the editor has to be able to see
     the mistake to fix it, and Escape is what reverts. No result is recorded anywhere,
     because a value that was never committed is not a fact about the row.
     """
@@ -273,10 +283,30 @@ class ShotFilterProxy(QSortFilterProxyModel):
     without losing which turnover a shot came from. Nothing here sorts: section 2 fixes
     the order to the timeline's, and a sortable list is one an editor can put into an
     order the delivery does not use.
+
+    The text is kept as typed rather than handed to `setFilterFixedString`, which
+    stores it regex-escaped: compared as plain text, "A001.C" became "A001\\.C" and
+    matched nothing (review, 2026-11-08).
     """
 
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._text = ""
+
+    def set_text(self, text: str) -> None:
+        """Filter by this substring, as typed."""
+        # `beginFilterChange` is Qt 6.10's replacement for `invalidateFilter`, which it
+        # deprecates; pyproject still admits PySide6 6.7, which has only the old one.
+        if hasattr(self, "beginFilterChange"):
+            self.beginFilterChange()
+            self._text = text
+            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+        else:
+            self._text = text
+            self.invalidateFilter()
+
     def filterAcceptsRow(self, source_row: int, source_parent: ModelIndex) -> bool:
-        text = self.filterRegularExpression().pattern()
+        text = self._text
         if not text:
             return True
         model = self.sourceModel()
@@ -379,6 +409,14 @@ class ShotListView(QTreeView):
     relocate_requested = Signal(object)
     """A `Turnover` whose heading was right-clicked for New Folder Location (D16)."""
 
+    status_clicked = Signal(object)
+    """A `ShotRow` whose status dot was clicked: section 3 focuses the Issues dock on it."""
+
+    ask_requested = Signal(object)
+    """A `ShotRow` right-clicked for Ask about this, offered only with Ask's tab."""
+
+    ask_enabled = False
+
     """`select_row` emptied the filter to reach a hidden row; the search box should follow."""
 
     """The list. Two levels, always expanded, fixed order, one row per shot."""
@@ -414,6 +452,9 @@ class ShotListView(QTreeView):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         header = self.header()
         header.setStretchLastSection(True)
+        # The frozen overlay draws the first columns where they are; a dragged one would
+        # slide under it (review, 2026-11-11).
+        header.setSectionsMovable(False)
         for column, spec in enumerate(COLUMNS):
             self.setColumnWidth(column, spec.width)
 
@@ -424,6 +465,10 @@ class ShotListView(QTreeView):
         for view in (self, self.frozen):
             view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             view.customContextMenuRequested.connect(lambda pos, view=view: self._show_menu(view, pos))
+
+        # The Status column is always under the overlay, so its clicks reach the frozen
+        # view only. A click still selects the row as any click does; this adds to that.
+        self.frozen.clicked.connect(self._clicked_status)
 
         for signal in (model.modelReset, model.layoutChanged):
             signal.connect(self._fit_group_headers)
@@ -507,7 +552,7 @@ class ShotListView(QTreeView):
 
     def filter_by(self, text: str) -> None:
         """What the search box types. Substring, not a pattern the editor has to escape."""
-        self.proxy.setFilterFixedString(text)
+        self.proxy.set_text(text)
         self._fit_group_headers()
 
     def selected_rows(self) -> list[ShotRow]:
@@ -603,6 +648,9 @@ class ShotListView(QTreeView):
         skip.triggered.connect(lambda: self._toggle_skip_at(QPersistentModelIndex(index)))
         if row.rerun:
             self._add_cancel(menu, [row])
+        if self.ask_enabled:
+            menu.addSeparator()
+            menu.addAction(ASK_ABOUT_THIS).triggered.connect(lambda: self.ask_requested.emit(row))
         return menu
 
     def _show_menu(self, view: QTreeView, pos: QPoint) -> None:
@@ -628,6 +676,28 @@ class ShotListView(QTreeView):
         self.setCurrentIndex(index)
         self.scrollTo(index)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def select_turnover(self, turnover: Turnover) -> None:
+        """Select a turnover's heading, for the CSV View tab's picker. The focus stays where
+        it is, on the picker; a search hiding the heading is cleared, as in `select_row`."""
+        position = next((i for i, t in enumerate(self.shot_model.batch.turnovers) if t is turnover), None)
+        if position is None:
+            return
+        source = self.shot_model.index(position, 0)
+        index = self.proxy.mapFromSource(source)
+        if not index.isValid():
+            self.filter_by("")
+            self.filter_cleared.emit()
+            index = self.proxy.mapFromSource(source)
+        self.setCurrentIndex(index)
+        self.scrollTo(index)
+
+    def _clicked_status(self, index: QModelIndex) -> None:
+        if index.column() != STATUS:
+            return
+        row = self.shot_model.row_at(self.proxy.mapToSource(index))
+        if row is not None:
+            self.status_clicked.emit(row)
 
     def _fit_group_headers(self) -> None:
         """Expand every turnover and let its header span the full width.
@@ -674,7 +744,10 @@ class ShotListView(QTreeView):
             if reason is None:
                 return
         for row in rows:
-            self.shot_model.set_skipped(self.shot_model.index_for_row(row), skipped, reason)
+            # Its own reason first, kept from an earlier skip (review, 2026-11-11).
+            self.shot_model.set_skipped(
+                self.shot_model.index_for_row(row), skipped, row.skip_reason or reason
+            )
 
     def ask_turnover_skip_reason(self, turnover: Turnover) -> str | None:
         """Skip Turnover's prompt, its own method for the same reason as `ask_skip_reason`."""
@@ -695,33 +768,59 @@ class ShotListView(QTreeView):
     def moveCursor(
         self, action: QAbstractItemView.CursorAction, modifiers: Qt.KeyboardModifier
     ) -> QModelIndex:
-        """Tab and Shift+Tab step through editable cells only (section 4).
+        """Tab and Shift+Tab step through editable cells only, and Up and Down through
+        shot rows only (section 4).
 
         Qt's own next cell is the next column, editable or not, which on this list means
-        tabbing out of In and into Duration. The other cursor actions are Qt's: arrows
-        move by row and by column, and nothing here has an opinion about that.
+        tabbing out of In and into Duration. Its own next row is the next visible one,
+        which lands on turnover headings and stringout lines. The other cursor actions
+        are Qt's.
         """
         forward = action is QAbstractItemView.CursorAction.MoveNext
         if forward or action is QAbstractItemView.CursorAction.MovePrevious:
             stepped = self._step_editable(forward)
             if stepped is not None:
                 return stepped
+        down = action is QAbstractItemView.CursorAction.MoveDown
+        if (down or action is QAbstractItemView.CursorAction.MoveUp) and self.currentIndex().isValid():
+            return self._step_shot(down)
         return super().moveCursor(action, modifiers)
+
+    def _step_shot(self, down: bool) -> QModelIndex:
+        """The next shot row up or down, in the current column; the current cell when
+        there is none, so the last shot is as far as Down goes rather than a heading."""
+        current = self.currentIndex()
+        index = current
+        while True:
+            index = self.indexBelow(index) if down else self.indexAbove(index)
+            if not index.isValid():
+                return current
+            if self.shot_model.row_at(self.proxy.mapToSource(index)) is not None:
+                return index.siblingAtColumn(current.column())
 
     def _step_editable(self, forward: bool) -> QModelIndex | None:
         """The editable cell after (or before) the current one, wrapping round the list.
 
         Wrapping rather than stopping: section 4 wraps to the next row's first editable
         cell, and the end of the last row is the same move made at the end of the list.
+
+        From a cell nobody edits (Source, the status dot, a heading) it is the next editable
+        cell in reading order, so the cursor stays on its row (review, 2026-11-11: it went
+        to the list's first cell and scrolled to the top).
         """
         cells = self._editable_cells()
         if not cells:
             return None
         current = self.currentIndex()
         position = next((at for at, cell in enumerate(cells) if cell == current), None)
-        if position is None:
+        if position is not None:
+            return cells[(position + (1 if forward else -1)) % len(cells)]
+        if not current.isValid():
             return cells[0]
-        return cells[(position + (1 if forward else -1)) % len(cells)]
+        here = _reading_order(current)
+        if forward:
+            return next((cell for cell in cells if _reading_order(cell) > here), cells[0])
+        return next((cell for cell in reversed(cells) if _reading_order(cell) < here), cells[-1])
 
     def _editable_cells(self) -> list[QModelIndex]:
         """Every editable cell the list is showing, in reading order.

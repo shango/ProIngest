@@ -1,4 +1,4 @@
-"""The colour pipeline: the pinned config, the two legs of the chain, and applying them.
+"""The color pipeline: the pinned config, the two legs of the chain, and applying them.
 
 COLOR_AND_FORMAT section 1. Every failure this guards against is a plausible looking
 wrong image rather than a crash, which is why the anchors here are real numbers and not
@@ -18,7 +18,7 @@ import numpy.typing as npt
 import PyOpenColorIO as ocio
 import pytest
 
-from proingest.core import color, ffmpeg
+from proingest.core import atomic, color, ffmpeg
 from tests.fixtures import color as color_fixtures
 
 DISPLAY, VIEW = color_fixtures.DISPLAY, color_fixtures.VIEW
@@ -45,7 +45,7 @@ class TestConfig:
         assert color.config().getName() == color.BUILTIN_CONFIG
 
     def test_it_is_an_aces_2_0_config(self) -> None:
-        """The colour session is ACES 2.0 and the tool has to match it, not track latest."""
+        """The color session is ACES 2.0 and the tool has to match it, not track latest."""
         assert "aces-v2.0" in color.BUILTIN_CONFIG
 
     def test_it_is_cached(self) -> None:
@@ -68,15 +68,15 @@ class TestConfig:
 class TestResolveEncoding:
     """A name the AMF's input transform resolved to, checked against the pinned config."""
 
-    def test_a_colour_space_the_config_knows_resolves_to_itself(self) -> None:
+    def test_a_color_space_the_config_knows_resolves_to_itself(self) -> None:
         assert color.resolve_encoding("S-Log3 S-Gamut3.Cine") == "S-Log3 S-Gamut3.Cine"
 
     def test_it_comes_back_as_the_config_s_own_spelling(self) -> None:
         """So two clips that named the same space the two ways record one provenance."""
         assert color.resolve_encoding("acescg") == color.PLATE_SPACE
 
-    def test_a_curve_without_a_gamut_is_not_a_colour_space(self) -> None:
-        with pytest.raises(color.ColorError, match="not a colour space"):
+    def test_a_curve_without_a_gamut_is_not_a_color_space(self) -> None:
+        with pytest.raises(color.ColorError, match="not a color space"):
             color.resolve_encoding("S-Log3")
 
 
@@ -128,7 +128,7 @@ class TestInputTransform:
 
 class TestAnInverseView:
     """A display referred render, which Resolve's AMF brings in through the inverse of an
-    output transform (turnover144's colour chart, 2026-10-13)."""
+    output transform (turnover144's color chart, 2026-10-13)."""
 
     VIEW = color.DEFAULT_VIEW
 
@@ -153,6 +153,82 @@ class TestAnInverseView:
     def test_a_view_the_display_does_not_carry_is_refused(self) -> None:
         with pytest.raises(color.ColorError, match="No Such View"):
             color.to_aces(color.inverse_view(self.VIEW[0], "No Such View"))
+
+
+class TestARec709Clip:
+    """A plate already in Rec.709 with no color files (user, 2026-11-25): the CSV's
+    `Input Color Space` is read as the plate's own view undone, so the delivered EXR holds
+    the source's code values."""
+
+    @pytest.mark.parametrize(
+        "name", ["Rec.709 (Scene)", "Rec.709-A", "rec709", " Rec.709 ", "BT.709", "ITU-R BT.709"]
+    )
+    def test_resolve_s_names_for_it_read_as_the_default_view_undone(self, name: str) -> None:
+        assert color.csv_encoding(name) == color.inverse_view(*color.DEFAULT_VIEW)
+
+    @pytest.mark.parametrize("name", ["Rec.709 Gamma 2.4", "Rec.709 BT.1886"])
+    def test_a_gamma_2_4_name_reads_as_the_bt1886_display_undone(self, name: str) -> None:
+        """Its own transfer, so the header does not call 2.4 code values gamma 2.2 (review)."""
+        assert color.csv_encoding(name) == color.inverse_view(*color.REC1886_VIEW)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Apple Log",
+            "Linear Rec.709 (sRGB)",
+            "rec709_display",
+            "Rec.709 Linear",
+            "Rec709 Lin",
+            "Rec.709 Log",
+            "Rec.709 HLG",
+            "Rec.709 PQ",
+            "Rec.709 ST2084",
+            "Rec.2020",
+        ],
+    )
+    def test_any_other_name_is_left_as_written(self, name: str) -> None:
+        """A config name is never reinterpreted, nor a linear, log or HDR one."""
+        assert color.csv_encoding(name) == name
+
+    @pytest.mark.parametrize("view", [color.DEFAULT_VIEW, color.REC1886_VIEW])
+    def test_the_plate_gives_back_its_code_values(self, view: tuple[str, str]) -> None:
+        """Across the whole cube, not one pixel: within 1/255 at the gamut's corners."""
+        ramp = np.linspace(0.0, 1.0, 16, dtype=np.float32)
+        pixels = np.stack(np.meshgrid(ramp, ramp, ramp, indexing="ij"), -1).reshape(64, 64, 3).copy()
+        expected = pixels.copy()
+        inverse = color.input_transform(color.inverse_view(*view))
+        color.apply(pixels, color.processor(inverse, color.output_transform(*view)))
+        assert np.abs(pixels - expected).max() < 1 / 255
+
+    def test_only_a_rec709_display_undone_takes_a_rec709_clf(self) -> None:
+        assert color.is_rec709_render(color.inverse_view(*color.REC1886_VIEW))
+        assert not color.is_rec709_render(color.inverse_view("sRGB - Display", color.DEFAULT_VIEW[1]))
+        assert not color.is_rec709_render("ACEScct")
+
+
+class TestAClfsDescriptors:
+    """Where a CLF is applied, by what it says it takes in (user, 2026-11-25: a Rec.709
+    plate still comes with a CLF)."""
+
+    def test_resolve_s_aces2065_clf_is_applied_in_aces(self, tmp_path: Path) -> None:
+        """The fixture's descriptor is turnover161's, word for word."""
+        assert not color.clf_on_source(color_fixtures.make_clf(tmp_path / "a.clf"))
+
+    def test_one_that_states_nothing_is_taken_for_one_of_resolve_s(self, tmp_path: Path) -> None:
+        assert not color.clf_on_source(color_fixtures.make_clf(tmp_path / "a.clf", descriptor=""))
+
+    @pytest.mark.parametrize("said", ["Rec.709", "Rec709", "Rec.709 Gamma 2.4", "ITU-R BT.709"])
+    def test_a_rec709_clf_is_applied_to_the_source_s_code_values(self, tmp_path: Path, said: str) -> None:
+        assert color.clf_on_source(color_fixtures.make_clf(tmp_path / "a.clf", descriptor=said))
+
+    @pytest.mark.parametrize(
+        ("said", "out"),
+        [("ACEScct", None), ("Rec.709", color_fixtures.ACES_DESCRIPTOR), ("Rec.709 Log", None)],
+    )
+    def test_anything_else_cannot_be_placed(self, tmp_path: Path, said: str, out: str | None) -> None:
+        path = color_fixtures.make_clf(tmp_path / "a.clf", descriptor=said, output_descriptor=out)
+        with pytest.raises(color.ColorError, match="cannot place in the chain"):
+            color.clf_on_source(path)
 
 
 class TestTheLegsAroundTheLooks:
@@ -307,6 +383,23 @@ class TestViewLut:
         red = float(cube.read_text().splitlines()[2].split()[0])
         assert red == pytest.approx((1 / 32) ** color.SHAPER_GAMMA, abs=1e-6)
 
+    @pytest.mark.parametrize(
+        ("name", "linear"),
+        [
+            ("ACES2065-1", True),
+            ("ACEScg", True),
+            ("Linear Rec.709 (sRGB)", True),
+            ("ACEScct", False),
+            ("S-Log3 S-Gamut3.Cine", False),
+            ("Gamma 2.2 Rec.709 - Display", False),
+            ("no such space", False),
+        ],
+    )
+    def test_which_sources_are_scene_linear_is_the_config_s_answer(self, name: str, linear: bool) -> None:
+        """Review, 2026-11-08: a linear plate's reference takes the shaper too."""
+        assert color.is_scene_linear(name) is linear
+        assert not color.is_scene_linear(color.inverse_view(*color.DEFAULT_VIEW))
+
     def test_the_shaper_undoes_the_cube_s_sampling(self, tmp_path: Path) -> None:
         lines = color.shaper_lut(tmp_path / "shaper.cube", size=5).read_text().splitlines()
         assert lines[0] == "LUT_1D_SIZE 5"
@@ -411,7 +504,7 @@ class TestBakedProcessor:
         error = self.error(np.stack([ramp] * 3, axis=-1)[None], [self.out()])
         assert error.max() < 1.0
 
-    def test_saturated_colours_are_close_on_average(self) -> None:
+    def test_saturated_colors_are_close_on_average(self) -> None:
         """A primary pushed up to 50 against a grey of 0.18. On average well under a code
         value; the worst is a very bright, very saturated green, where ACES 2.0's gamut
         compression bends sharply and no cube size samples it cleanly (9/255 at 65,
@@ -436,3 +529,22 @@ class TestBakedProcessor:
         color.apply(plain, color.baked_processor(color.PLATE_SPACE, self.out()))
         color.apply(graded, color.baked_processor(color.PLATE_SPACE, *self.graded()))
         assert graded[0, 0, 0] > plain[0, 0, 0] + 0.05
+
+
+class TestALutWrittenUnderAHold:
+    """Review, 2026-11-11 (C10): the cube was renamed once, so a Windows hold on it (Drive,
+    a virus scanner) failed the render, where every other atomic write waits it out."""
+
+    def test_a_refused_rename_is_tried_again(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(atomic, "PATIENCE", (0.0,))
+        real, calls = Path.replace, []
+
+        def refuse_once(self: Path, target: Path) -> Path:
+            calls.append(self)
+            if len(calls) == 1:
+                raise PermissionError(13, "Access is denied", str(self))
+            return real(self, target)
+
+        monkeypatch.setattr(Path, "replace", refuse_once)
+        written = color._write_lut(tmp_path / "a.cube", ["LUT_3D_SIZE 2"])
+        assert written.read_text() == "LUT_3D_SIZE 2\n" and len(calls) == 2

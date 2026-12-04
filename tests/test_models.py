@@ -146,11 +146,11 @@ class TestMediaInfo:
         del data["tags"]
         assert MediaInfo.from_dict(data).tags == {}
 
-    def test_round_trip_with_colour_tags(self) -> None:
+    def test_round_trip_with_color_tags(self) -> None:
         media = make_media(color_space="bt709", color_range="pc", color_transfer="bt709")
         assert MediaInfo.from_dict(media.to_dict()) == media
 
-    def test_media_saved_before_colour_tags_existed_reads_back_empty(self) -> None:
+    def test_media_saved_before_color_tags_existed_reads_back_empty(self) -> None:
         data = make_media().to_dict()
         del data["color_space"], data["color_range"]
         assert MediaInfo.from_dict(data).color_space == ""
@@ -184,6 +184,18 @@ class TestShotRow:
     def test_was_edited_tracks_the_snapshot(self) -> None:
         assert not make_row().was_edited
         assert make_row(current=InOut(1001, 1300)).was_edited
+
+    def test_the_csv_s_input_color_space_round_trips_and_an_old_batch_has_none(self) -> None:
+        row = make_row(csv_input_color_space="Rec.709 (Scene)")
+        assert ShotRow.from_dict(row.to_dict()).csv_input_color_space == "Rec.709 (Scene)"
+        older = row.to_dict()
+        del older["csv_input_color_space"]
+        assert ShotRow.from_dict(older).csv_input_color_space == ""
+
+    def test_a_rec709_clf_round_trips_and_an_older_one_is_in_aces(self) -> None:
+        look = GradeLook("clf", "/t/n.clf", on_source=True)
+        assert GradeLook.from_dict(look.to_dict()) == look
+        assert GradeLook.from_dict({"kind": "clf", "name": "/t/n.clf"}).on_source is False
 
     def test_the_scene_round_trips(self) -> None:
         assert ShotRow.from_dict(make_row(scene="Laser").to_dict()).scene == "Laser"
@@ -244,7 +256,7 @@ class TestShotRow:
         assert read.source_encoding == "C-Log3"
         assert read.source_encoding_origin is None
 
-    def test_round_trip_of_what_the_colour_session_wrote(self) -> None:
+    def test_round_trip_of_what_the_color_session_wrote(self) -> None:
         """A batch reopened after the package is archived renders the same grade."""
         row = make_row(
             approved=InOut(1008, 1223),
@@ -306,6 +318,14 @@ class TestTurnover:
         data["qc"] = [QCResult("QC-074", "warning", "turnover", "bypassed").to_dict()]
         loaded = Turnover.from_dict(data)
         assert loaded.qc == [] and loaded == Turnover("t1", Path("/t"))
+
+    def test_a_batch_that_saved_a_timeline_start_still_loads(self) -> None:
+        """Review, 2026-11-08: `timeline_start` went, since nothing set it and a row's record
+        In is already the EDL's own record frame. A batch saved with the key reads as before."""
+        data = Turnover("t1", Path("/t")).to_dict()
+        data["timeline_start"] = 86400
+        assert Turnover.from_dict(data) == Turnover("t1", Path("/t"))
+        assert "timeline_start" not in Turnover("t1", Path("/t")).to_dict()
 
     def test_a_turnover_saved_before_the_session_existed_has_ingested_nothing(self) -> None:
         """Additive, so the schema version does not move (M5.7.1)."""

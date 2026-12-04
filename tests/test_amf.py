@@ -22,7 +22,7 @@ INVERSE_SOURCE = (
     f"<aces:transformId>{INV_GAMMA22}</aces:transformId>"
     "</aces:inverseOutputTransform></aces:inputTransform>"
 )
-"""A display referred render's input transform, as turnover144's colour chart AMF has it
+"""A display referred render's input transform, as turnover144's color chart AMF has it
 (Resolve 20, 2026-10-13): the inverse of the session's output transform."""
 NAME = "Tool_Test2_turnover097_DailiesRequest_C4261_1_2026-09-28_180306Z.amf"
 
@@ -108,6 +108,18 @@ class TestReading:
         name = "Tool_Test2_turnover097_DailiesRequest_DALU0012_pl01_02_02_7_2026-09-28_180306Z.amf"
         assert amf.read(written(tmp_path, name=name)).index == 7
 
+    @pytest.mark.parametrize(
+        ("name", "index"),
+        [
+            ("META_EDITING_SHOT3012_Timeline_C2195_4.amf", 4),
+            ("META_EDITING_SHOT3012_Timeline_SHOT3012_pl01_HDRI_01_v_01_01_7.amf", 7),
+        ],
+    )
+    def test_the_still_preset_writes_the_index_last(self, tmp_path: Path, name: str, index: int) -> None:
+        """Resolve's `Still` preset writes no timestamp; turnover161's AMFs were all ignored
+        for it (2026-11-11)."""
+        assert amf.read(written(tmp_path, name=name)).index == index
+
     def test_a_name_with_no_index_says_so(self, tmp_path: Path) -> None:
         assert amf.read(written(tmp_path, name="C4261.amf")).index is None
 
@@ -118,6 +130,13 @@ class TestReading:
         assert read.names("DALU0012_pl01_02_HDRI.exr")
         assert not read.names("DALU0012_pl01_03_HDRI.exr"), "outside its range"
         assert not read.names("C4261.MP4")
+
+    def test_a_sequence_with_no_frame_run_is_not_an_amf(self, tmp_path: Path) -> None:
+        """Review, 2026-11-08: a `<sequence>` with no `#` raised `ValueError` the first time the
+        scan asked what it names, and took the turnover's scan with it; it is QC-075 now."""
+        sequence = '<aces:sequence min="2" max="2" idx="#">DALU0012_pl01_HDRI.exr</aces:sequence>'
+        with pytest.raises(amf.AmfError, match=f"{NAME}: .* has no #"):
+            amf.read(written(tmp_path, clip=sequence, source=""))
 
     def test_a_single_file_is_named_without_case(self, tmp_path: Path) -> None:
         read = amf.read(written(tmp_path))
@@ -154,7 +173,7 @@ class TestResolvingThroughTheConfig:
     """The pinned config's `amf_transform_ids`, verified against turnover097 (2026-09-28)."""
 
     def test_the_sony_input_transform(self) -> None:
-        assert amf.colour_space_for(SLOG3) == "S-Log3 S-Gamut3.Cine"
+        assert amf.color_space_for(SLOG3) == "S-Log3 S-Gamut3.Cine"
 
     def test_the_reference_gamut_compress(self) -> None:
         assert amf.look_for(RGC) == "ACES 1.3 Reference Gamut Compression"
@@ -165,7 +184,7 @@ class TestResolvingThroughTheConfig:
             "ACES 2.0 - SDR 100 nits (Rec.709)",
         )
 
-    def test_a_camera_input_transform_is_its_colour_space(self, tmp_path: Path) -> None:
+    def test_a_camera_input_transform_is_its_color_space(self, tmp_path: Path) -> None:
         assert amf.input_encoding_for(amf.read(written(tmp_path))) == "S-Log3 S-Gamut3.Cine"
 
     def test_an_inverse_output_transform_is_that_view_undone(self, tmp_path: Path) -> None:
@@ -176,6 +195,6 @@ class TestResolvingThroughTheConfig:
         unknown = INVERSE_SOURCE.replace(INV_GAMMA22, URN + "InvOutput.Unknown.a2.v1")
         assert amf.input_encoding_for(amf.read(written(tmp_path, source=unknown))) is None
 
-    @pytest.mark.parametrize("lookup", [amf.colour_space_for, amf.look_for, amf.display_view_for])
+    @pytest.mark.parametrize("lookup", [amf.color_space_for, amf.look_for, amf.display_view_for])
     def test_an_id_the_config_does_not_list_is_none(self, lookup: object) -> None:
         assert lookup(URN + "IDT.Unknown.Camera.a1.v1") is None  # type: ignore[operator]

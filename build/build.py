@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from build import bundle
+from build import bundle, fetch_ffmpeg
 
 REPO_ROOT = bundle.REPO_ROOT
 SPEC_PATH = REPO_ROOT / "build" / "proingest.spec"
@@ -69,12 +69,12 @@ def executable_path(platform: str = sys.platform) -> Path:
 
 
 def setup_path(version: str) -> Path:
-    """`ProIngest-Setup-0.5.50.exe`, which is the name `build/proingest.iss` gives it."""
+    """`ProIngest-Setup-0.5.62.exe`, which is the name `build/proingest.iss` gives it."""
     return DIST_DIR / f"{bundle.APP_NAME}-Setup-{version}.exe"
 
 
 def dmg_path(version: str) -> Path:
-    """`ProIngest-0.5.50.dmg`. The version is in the filename so two builds cannot be
+    """`ProIngest-0.5.62.dmg`. The version is in the filename so two builds cannot be
     confused for each other on a machine that has downloaded both."""
     return DIST_DIR / f"{bundle.APP_NAME}-{version}.dmg"
 
@@ -108,15 +108,26 @@ def check_ffmpeg(platform: str = sys.platform) -> None:
     it prints among hundreds - and the app would install, start, and fail on the first
     probe with `FFmpegNotFound`. On Linux there is nothing to check: `core/ffmpeg.py`
     does not use a bundled pair there.
+
+    Present is not enough: a binary left from an older lock would ship as the wrong
+    build, so every file the lock pins is checked against its size and sha256 the way
+    `fetch_ffmpeg.py --verify` checks it (review, 2026-11-08).
     """
     if platform not in bundle.SHIPPED_PLATFORMS:
         return
     folder = REPO_ROOT / bundle.FFMPEG_DIR
-    missing = [name for name in bundle.ffmpeg_files(platform) if not (folder / name).is_file()]
+    pinned = [(str(e["dest_name"]), e) for e in fetch_ffmpeg.load_spec(platform)["downloads"]]
+    missing = [name for name, _ in pinned if not (folder / name).is_file()]
     if missing:
         raise BuildError(
             f"{', '.join(missing)} missing from {bundle.FFMPEG_DIR}. "
             "Run `python build/fetch_ffmpeg.py` first."
+        )
+    stale = [name for name, entry in pinned if not fetch_ffmpeg.is_satisfied(folder / name, entry)]
+    if stale:
+        raise BuildError(
+            f"{', '.join(stale)} in {bundle.FFMPEG_DIR} not the pinned build (size, mode or sha256). "
+            "Run `python build/fetch_ffmpeg.py` to replace them."
         )
 
 
@@ -145,6 +156,24 @@ def run_pyinstaller(clean: bool) -> None:
     result = subprocess.run(command, cwd=REPO_ROOT, check=False)
     if result.returncode != 0:
         raise BuildError(f"PyInstaller exited {result.returncode}")
+
+
+def check_mlx(app: Path) -> list[Path]:
+    """Every `libmlx.dylib` in the app has `mlx.metallib` beside it (plan V1, task 0.1).
+
+    mlx looks for its Metal library next to the dylib it was loaded from; without it the
+    first GPU operation fails, which on Ben's Mac is Ask failing to load. PyInstaller may
+    also collect the dylib a second time where `mlx/core`'s rpath leads, so each copy is
+    checked. Returns the dylibs found.
+    """
+    found = sorted(path for path in app.rglob("libmlx.dylib") if not path.is_symlink())
+    if not found:
+        raise BuildError(f"Ask is bundled but no libmlx.dylib is in {app}")
+    alone = [path for path in found if not (path.parent / bundle.METALLIB).exists()]
+    if alone:
+        listed = ", ".join(path.relative_to(app).as_posix() for path in alone)
+        raise BuildError(f"{bundle.METALLIB} is not beside {listed}: mlx would fail to load")
+    return found
 
 
 def build_dmg(version: str) -> Path:
@@ -258,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
             shutil.rmtree(DIST_DIR, ignore_errors=True)
         print(f"release date stamped: {stamp_release().read_text(encoding='utf-8').strip()}")
         run_pyinstaller(args.clean)
+        if bundle.ask_bundled():
+            for dylib in check_mlx(app_dir()):
+                print(f"Ask: {dylib.relative_to(app_dir())} has {bundle.METALLIB} beside it")
         image = None if args.no_installer else build_installer(version)
     except BuildError as exc:
         print(f"error: {exc}", file=sys.stderr)

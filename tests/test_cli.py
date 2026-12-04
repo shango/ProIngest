@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import sys
 from pathlib import Path
 
@@ -9,8 +10,9 @@ import OpenEXR
 import pytest
 
 from proingest.__main__ import _ProgressPrinter, main
-from proingest.core import batchfile, color, expiry, exr, qc, render
+from proingest.core import batchfile, expiry, exr, planner, platecsv, qc, render
 from proingest.core.models import Batch, QCResult
+from tests.fixtures import color as color_fixtures
 from tests.fixtures import media as fixtures
 
 FOLDER = "turnover001_02_23_2026_danielluckett"
@@ -83,6 +85,7 @@ class TestScanCommand:
         folder = tmp_path / FOLDER
         fixtures.make_turnover(folder, shots=1, frames=4)
         fixtures.make_meta_csv(folder / "metadata.csv", [("GONE_pl01", "MELT0001", "pl01")])
+        fixtures.make_final_edl(folder / "FINAL_v01.edl", ["GONE_pl01"], duration=4)
         assert main(["scan", str(folder)]) == 1
         assert "QC-012" in capsys.readouterr().out
 
@@ -100,6 +103,79 @@ class TestScanCommand:
         assert loaded.name == "melt"
         assert len(loaded.rows) == 1
 
+    def test_a_saved_batch_with_no_name_is_named_for_its_file(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11: it kept `untitled`, as the UI does not, and two untitled
+        batches on one day wrote their reports over each other's."""
+        folder = tmp_path / FOLDER
+        fixtures.make_turnover(folder, shots=1, frames=4)
+        target = tmp_path / "melt_day1.pibatch"
+
+        main(["scan", str(folder), "--save", str(target)])
+        assert batchfile.load(target).name == "melt_day1"
+
+    def test_a_given_name_still_wins_over_the_file(self, tmp_path: Path) -> None:
+        folder = tmp_path / FOLDER
+        fixtures.make_turnover(folder, shots=1, frames=4)
+        target = tmp_path / "melt_day1.pibatch"
+
+        main(["scan", str(folder), "--save", str(target), "--name", "melt"])
+        assert batchfile.load(target).name == "melt"
+
+
+class TestARunStoppedPartWay:
+    """Review, 2026-11-11: nothing wrote the batch between the plan and the results, so a
+    Ctrl-C mid run left rows with no deliverables on disk and the next run rendered the
+    landed shots again at v02. The UI fixed this on 2026-11-08 (`_record_in_flight`)."""
+
+    def scanned(self, tmp_path: Path) -> Path:
+        folder = tmp_path / FOLDER
+        fixtures.make_turnover(folder, shots=1, frames=4)
+        rules = fixtures.write_rules_file(tmp_path / "rules.json")
+        batch_path = tmp_path / "batch.pibatch"
+        assert main(["scan", str(folder), "--rules", str(rules), "--save", str(batch_path)]) == 0
+        return batch_path
+
+    def test_what_landed_before_a_ctrl_c_is_not_rendered_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        batch_path = self.scanned(tmp_path)
+        delivery = tmp_path / "delivery"
+
+        def land_then_interrupt(jobs: list[planner.DeliverableJob], **_: object) -> list[object]:
+            for job in jobs:
+                job.destination.parent.mkdir(parents=True, exist_ok=True)
+                if job.destination.suffix:
+                    job.destination.write_bytes(b"landed")
+                else:
+                    job.destination.mkdir()
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(render, "execute", land_then_interrupt)
+        assert main(["run", str(batch_path), "--delivery-root", str(delivery)]) == 130
+        assert "stopped" in capsys.readouterr().err
+
+        saved = batchfile.load(batch_path, reconcile=False)
+        assert any(row.deliverables for row in saved.rows)
+        assert main(["run", str(batch_path), "--delivery-root", str(delivery), "--dry-run"]) == 0
+        out = capsys.readouterr().out
+        assert "_v02" not in out
+        assert "nothing to render" in out
+
+    def test_the_plan_is_on_disk_before_the_first_job_starts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_path = self.scanned(tmp_path)
+        seen: list[set[str]] = []
+
+        def look(jobs: list[planner.DeliverableJob], **_: object) -> list[object]:
+            on_disk = batchfile.load(batch_path, reconcile=False)
+            seen.append({item.status for row in on_disk.rows for item in row.deliverables})
+            return []
+
+        monkeypatch.setattr(render, "execute", look)
+        main(["run", str(batch_path), "--delivery-root", str(tmp_path / "delivery")])
+        assert seen == [{"rendering"}]
+
     def test_scans_several_folders(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         first = tmp_path / "turnover001_02_23_2026_dan"
         second = tmp_path / "turnover002_02_24_2026_sam"
@@ -116,6 +192,17 @@ class TestScanCommand:
 
 
 class TestTopLevel:
+    @pytest.mark.parametrize("command", ["scan", "run", "qc"])
+    def test_an_unusable_show_pattern_is_refused_at_the_prompt(
+        self, command: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Review, 2026-11-08: `[A-Z` raised `re.error` out of the scan or plan. It is
+        refused before anything is read, as Settings refuses it."""
+        with pytest.raises(SystemExit) as exit_info:
+            main([command, str(tmp_path / "x"), "--show-pattern", "[A-Z"])
+        assert exit_info.value.code == 2
+        assert "not a usable pattern" in capsys.readouterr().err
+
     def test_no_command_launches_the_ui(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """M5.1: that is what `proingest` with no subcommand is for.
 
@@ -150,6 +237,7 @@ class TestTopLevel:
         assert "proingest" in capsys.readouterr().out
 
 
+@pytest.mark.slow
 class TestRunCommand:
     """`proingest run` is the whole pipeline headless: load, plan, render, save."""
 
@@ -193,6 +281,26 @@ class TestRunCommand:
         assert (delivery / "User_Generated").is_dir() and (delivery / "User_Uploads").is_dir()
         assert "written" in out
         assert not list(shot.glob("*.part"))
+        # The plate metadata CSV (OQ-120), with the default columns and a row for the plate.
+        with (shot / "MELT0001_metadata_v01.csv").open(encoding="utf-8", newline="") as handle:
+            header, *rows = list(csv.reader(handle))
+        assert header == list(platecsv.DEFAULT_COLUMNS)
+        assert [row[:3] for row in rows] == [["MELT0001", "pl01", "v01"]]
+        assert "MELT0001_metadata_v01.csv" in out
+
+    def test_a_run_writes_the_stringout_and_the_reports(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11: a finished CLI run wrote no stringout, QC log or tracker,
+        which the app's Run writes at the end of every delivery (UI_SPEC section 7, FR-10)."""
+        batch_path = self.scanned(tmp_path)
+        delivery = tmp_path / "delivery"
+        assert main(["run", str(batch_path), "--delivery-root", str(delivery)]) == 0
+
+        reports = delivery / "MELT" / "_reports"
+        names = sorted(path.name for path in reports.iterdir())
+        assert any(name.startswith("qc_ingest_log_") for name in names)
+        assert any(name.startswith("shot_tracker_") for name in names)
+        assert any(name.endswith(".mp4") for name in names), names
+        assert batchfile.load(batch_path).turnovers[0].stringout is not None
 
     def test_the_run_is_recorded_back_into_the_batch_file(self, tmp_path: Path) -> None:
         batch_path = self.scanned(tmp_path)
@@ -213,7 +321,7 @@ class TestRunCommand:
 
         A clean turnover has nothing for them to say, which since the scan ingests the
         EDL itself is the ordinary case: what used to print QC-008 here was a batch
-        waiting on a colour session that no longer exists as a separate step (OQ-74).
+        waiting on a color session that no longer exists as a separate step (OQ-74).
         So what this asserts is that the pre-flight ran and let the plan through.
         """
         batch_path = self.scanned(tmp_path)
@@ -260,6 +368,7 @@ class TestRunCommand:
         assert "delivery root" in capsys.readouterr().err
 
 
+@pytest.mark.slow
 class TestTheGrade:
     """The grade comes from each event's AMF in the turnover folder, read at scan (2026-09-28)."""
 
@@ -279,13 +388,14 @@ class TestTheGrade:
             "ACES 1.3 Reference Gamut Compression; MELT0001_pl01_0_ClipGraph_CorrectorNode_1.clf"
         )
         assert str(header[exr.AMF_ATTRIBUTE]).endswith(".amf")
-        assert header[exr.COLORSPACE_ATTRIBUTE] == color.PLATE_SPACE
+        assert header[exr.COLORSPACE_ATTRIBUTE] == color_fixtures.DISPLAY
 
-    def test_there_is_no_colour_session_flag_any_more(self) -> None:
+    def test_there_is_no_color_session_flag_any_more(self) -> None:
         with pytest.raises(SystemExit):
             main(["run", "x.pibatch", "--color-session", "final.edl"])
 
 
+@pytest.mark.slow
 class TestQcCommand:
     """`proingest qc` is M4.3 headless: reopen a batch, re-run the rules, write both sheets."""
 

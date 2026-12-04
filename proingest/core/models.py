@@ -45,7 +45,7 @@ DeliverableStatus = Literal["planned", "rendering", "done", "failed", "exists", 
 SourceEncodingOrigin = Literal["AMF", "CSV"]
 """Which carrier named a row's source encoding. COLOR_AND_FORMAT, EXR metadata.
 
-Since 2026-09-28 (user) there is one: the clip's AMF, exported from the colour session,
+Since 2026-09-28 (user) there is one: the clip's AMF, exported from the color session,
 whose input transform ID the pinned config resolves. It is still written into the EXR
 header, because the origin is how a wrong encoding is traced back to where it was set.
 """
@@ -102,6 +102,16 @@ class FrameRate:
 
 FIX_IN_RESOLVE = "Fix in Resolve - "
 
+RED_WARNING_RULES = frozenset({"QC-089"})
+"""Errors that color a row red and hold nothing back: the shot still renders."""
+
+TURNOVER_STOPPING_RULES = frozenset({"QC-001", "QC-002", "QC-004"})
+"""The turnover errors that leave it nothing to deliver: no EDL or CSV, one that will not
+parse, or one that is empty (`scan.scan_turnover` returns no rows, or rows with no cut).
+A turnover carrying one keeps the rows it had (UI_SPEC section 15), and they wait with it
+(`planner.held_turnovers`), as QC-069's do. Every other turnover error, such as QC-071,
+holds no clip on its own."""
+
 RESOLVE_FIX_RULES = frozenset(
     {
         "QC-001",  # the EDL or the metadata CSV is missing
@@ -114,7 +124,9 @@ RESOLVE_FIX_RULES = frozenset(
         "QC-065",  # the CSV's two Shot Type columns disagree
         "QC-066",  # no EDL event cuts this clip
         "QC-067",  # two EDL events claim one clip
+        "QC-068",  # a file on the timeline that the CSV does not list
         "QC-071",  # the ALE cannot name the EDL's events
+        "QC-072",  # two different files with one reference still's name
         "QC-073",  # a retime in the EDL
         "QC-075",  # the clip's AMF is missing or names another clip
         "QC-076",  # a CLF the AMF names is missing or changed
@@ -139,6 +151,11 @@ class QCResult:
     severity: Severity
     scope: Scope
     message: str
+
+    @property
+    def holds(self) -> bool:
+        """Whether this result keeps its row from rendering: every error but a red warning."""
+        return self.severity == "error" and self.rule_id not in RED_WARNING_RULES
 
     def __post_init__(self) -> None:
         if (
@@ -193,8 +210,8 @@ class MediaInfo:
 
     Kept because the source encoding may be written into the file itself rather than
     into the timeline (OQ-44), and the scan is where both are in front of the tool at
-    once. Nothing else reads it, and it is not a colour tag: COLOR_AND_FORMAT section 2
-    is explicit that a container's colour tags are overridden rather than trusted, and
+    once. Nothing else reads it, and it is not a color tag: COLOR_AND_FORMAT section 2
+    is explicit that a container's color tags are overridden rather than trusted, and
     that what is trusted is a named field a person filled in. Additive, so the schema
     version does not move.
     """
@@ -217,10 +234,10 @@ class MediaInfo:
     color_range: str = ""
     color_transfer: str = ""
     color_primaries: str = ""
-    """The stream's own colour tags as ffprobe names them, empty when it states none.
+    """The stream's own color tags as ffprobe names them, empty when it states none.
 
     The decode reads only the matrix and the range: they say how YCbCr becomes RGB, which
-    comes before any colour transform and which no metadata field names. The transfer
+    comes before any color transform and which no metadata field names. The transfer
     and primaries are kept for QC-018 and for the record. Additive, so the schema
     version does not move.
     """
@@ -366,15 +383,21 @@ class GradeLook:
     """One look of a clip's grade, in the order the AMF applies it.
 
     `look` is a look the pinned config defines (the Reference Gamut Compress); `clf` is a
-    CLF file beside the AMF, by full path, one corrector node of the colourist's grade;
+    CLF file beside the AMF, by full path, one corrector node of the colorist's grade;
     `cdl` is the CDL written inside the AMF, used only when it names no CLF (QC-082), its
-    numbers in `cdl` and the colour space it is applied in as `name`.
+    numbers in `cdl` and the color space it is applied in as `name`.
     """
 
     kind: LookKind
     name: str
     cdl: tuple[float, ...] = ()
     """Slope, offset and power (three each), then saturation: ten numbers, for `cdl` only."""
+
+    on_source: bool = False
+    """A `clf` whose descriptors say it takes Rec.709 code values in and gives them back
+    (`color.clf_on_source`), so it is applied to the source's own pixels before the input
+    transform rather than in ACES2065-1 (user, 2026-11-25: a Rec.709 plate comes with a
+    CLF). Additive: an older batch's CLFs are ACES2065-1, as Resolve's are."""
 
     @property
     def label(self) -> str:
@@ -389,6 +412,8 @@ class GradeLook:
         data: dict[str, Any] = {"kind": self.kind, "name": self.name}
         if self.cdl:
             data["cdl"] = list(self.cdl)
+        if self.on_source:
+            data["on_source"] = True
         return data
 
     @classmethod
@@ -397,12 +422,99 @@ class GradeLook:
             kind=data["kind"],
             name=str(data["name"]),
             cdl=tuple(float(value) for value in data.get("cdl", [])),
+            on_source=bool(data.get("on_source", False)),
+        )
+
+
+@dataclass(frozen=True)
+class ColorEffect:
+    """What a grade does to a picture, or how one picture differs from another, in numbers:
+    `core/colorfacts.py` measures it and words it (ASSISTANT_PLAN 6.8). Measured in ACEScct,
+    where a grade is close to a slope and an offset per channel. Nothing checks it: it is
+    there for Ask, and for the `Color` column of the qc ingest log, to say in words.
+    """
+
+    contrast: float
+    """The slope in ACEScct through gray, 18% gray three stops either way: 1.0 leaves contrast."""
+
+    brightness: float
+    """Stops brighter at 18% gray, averaged over the channels; negative is darker."""
+
+    warmth: float
+    """Stops of red over blue at 18% gray; positive is warmer, negative cooler."""
+
+    tint: float
+    """Stops of green over red and blue at 18% gray; positive is greener, negative magenta."""
+
+    shadows: float | None = None
+    highlights: float | None = None
+    """The slope below and above 18% gray, for a grade that is a curve rather than a line
+    (turnover150's C2103: unchanged below, about x1.19 above). None when measured on a frame."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ColorEffect:
+        shadows, highlights = data.get("shadows"), data.get("highlights")
+        return cls(
+            contrast=float(data["contrast"]),
+            brightness=float(data["brightness"]),
+            warmth=float(data["warmth"]),
+            tint=float(data["tint"]),
+            shadows=None if shadows is None else float(shadows),
+            highlights=None if highlights is None else float(highlights),
+        )
+
+
+@dataclass(frozen=True)
+class PictureFacts:
+    """One delivered frame of a plate or a graded still, described (ASSISTANT_PLAN 6.8).
+
+    Taken in the worker from a downsampled copy of the frame after the chain, and carried
+    back on the `Deliverable`. The levels are the delivered display code values. What the
+    grade does is the scan's `Grade.effect`: the chain applies the grade files exactly.
+    """
+
+    frame: int
+    """The output frame measured: the first, 1001 for a plate."""
+
+    levels: tuple[float, float, float]
+    """Rec.709 luma at the 10, 50 and 90% points, 0 to 1."""
+
+    warmth: float
+    """Mean red minus mean blue, 0 to 1: a warm picture is positive, whatever made it so."""
+
+    clipped_dark: float
+    """Share of pixels at black in every channel, 0 to 1."""
+
+    clipped_bright: float
+    """Share of pixels at white in any channel, 0 to 1."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "frame": self.frame,
+            "levels": list(self.levels),
+            "warmth": self.warmth,
+            "clipped_dark": self.clipped_dark,
+            "clipped_bright": self.clipped_bright,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PictureFacts:
+        low, mid, high = (float(value) for value in data["levels"])
+        return cls(
+            frame=int(data["frame"]),
+            levels=(low, mid, high),
+            warmth=float(data["warmth"]),
+            clipped_dark=float(data["clipped_dark"]),
+            clipped_bright=float(data["clipped_bright"]),
         )
 
 
 @dataclass(frozen=True)
 class Grade:
-    """What a clip's AMF says about its colour, resolved at scan (user, 2026-09-28).
+    """What a clip's AMF says about its color, resolved at scan (user, 2026-09-28).
 
     On the row rather than read again at render so that a reopened batch renders and
     records what was scanned. The input transform resolves onto `ShotRow.source_encoding`;
@@ -422,9 +534,13 @@ class Grade:
     preset: str = ""
     """The Resolve export preset: `Dailies Request`, `VFX Request`, or empty."""
 
+    effect: ColorEffect | None = None
+    """What the looks do, measured at scan (`colorfacts.grade_effect`). Additive: None for
+    an ungraded clip, one whose chain cannot be built, and an older batch."""
+
     @property
     def graded(self) -> bool:
-        """Whether the colourist left this clip a grade: a CLF, or the AMF's CDL in its place."""
+        """Whether the colorist left this clip a grade: a CLF, or the AMF's CDL in its place."""
         return any(look.kind in ("clf", "cdl") for look in self.looks)
 
     def to_dict(self) -> dict[str, Any]:
@@ -435,6 +551,7 @@ class Grade:
             "display": self.display,
             "view": self.view,
             "preset": self.preset,
+            **({"effect": self.effect.to_dict()} if self.effect is not None else {}),
         }
 
     @classmethod
@@ -446,6 +563,7 @@ class Grade:
             display=data.get("display"),
             view=data.get("view"),
             preset=str(data.get("preset", "")),
+            effect=ColorEffect.from_dict(data["effect"]) if data.get("effect") else None,
         )
 
 
@@ -475,6 +593,9 @@ class Deliverable:
     frame_count: int = 0
     size: int = 0
     qc: list[QCResult] = field(default_factory=list)
+    picture: PictureFacts | None = None
+    """The first delivered frame described, for a plate or a graded still (ASSISTANT_PLAN
+    6.8). Additive: None for every other kind and in an older batch."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -489,6 +610,7 @@ class Deliverable:
             "frame_count": self.frame_count,
             "size": self.size,
             "qc": [result.to_dict() for result in self.qc],
+            **({"picture": self.picture.to_dict()} if self.picture is not None else {}),
         }
 
     @classmethod
@@ -505,6 +627,7 @@ class Deliverable:
             frame_count=int(data.get("frame_count", 0)),
             size=int(data.get("size", 0)),
             qc=[QCResult.from_dict(item) for item in data.get("qc", [])],
+            picture=PictureFacts.from_dict(data["picture"]) if data.get("picture") else None,
         )
 
 
@@ -542,6 +665,10 @@ class ShotRow:
     shows; QC-083 when it is missing. Additive, so the schema version does not move."""
 
     record_in: int = 0
+    """The EDL event's record In and Out, as the EDL writes them: absolute frames, so
+    `01:00:00:00` at 24 is 86400, not a count from the timeline's start. A batch saved
+    before 2026-11-08 may carry a turnover `timeline_start`, which nothing ever set and
+    which is ignored on load."""
     record_out: int = 0
     snapshot: InOut | None = None
     current: InOut | None = None
@@ -559,10 +686,15 @@ class ShotRow:
 
     **A per clip fact, which is why it lives on the row** (COLOR_AND_FORMAT section 1): a
     turnover may mix encodings freely and nothing batch wide can stand in for this. What
-    is stored is the string a shooter wrote, not a colour space: `core/color.py` maps it
+    is stored is the string a shooter wrote, not a color space: `core/color.py` maps it
     onto one, and QC-047 is what a string that maps onto nothing reports. Additive, so
     the schema version does not move and an older batch simply names no encoding.
     """
+
+    csv_input_color_space: str = ""
+    """The CSV's `Input Color Space` as written, kept beside `source_encoding` because a
+    Rec.709 name is stored as the encoding it is read as (`color.csv_encoding`), and the
+    QC messages, the Fix-it report and the EXR header quote what the CSV said. Additive."""
 
     source_encoding_origin: SourceEncodingOrigin | None = None
     """Which carrier named it, or None when nothing named one.
@@ -573,18 +705,18 @@ class ShotRow:
     """
 
     approved: InOut | None = None
-    """The In/Out the colour session's final EDL approved, or None until one is ingested.
+    """The In/Out the color session's final EDL approved, or None until one is ingested.
 
     A third range beside `snapshot` and `current`, and the three answer three different
     questions: what the turnover delivered, what will be rendered, and what Ben and the
     AD signed off (COLOR_AND_FORMAT section 1). Ingest writes `current` from it, so the
     two agree until the editor makes a one-off trim, and QC-045 is the gap between them.
     Additive, so the schema version does not move and a batch saved before this has
-    nothing approved, which is the state a batch with no colour session is in anyway.
+    nothing approved, which is the state a batch with no color session is in anyway.
     """
 
     grade: Grade | None = None
-    """This clip's colour from its AMF, or None when no AMF matched it (QC-075).
+    """This clip's color from its AMF, or None when no AMF matched it (QC-075).
 
     Additive; a batch saved before 2026-09-28 carried a CDL here instead, which is not
     read: its turnovers are re-scanned to pick up their AMFs.
@@ -639,7 +771,6 @@ class ShotRow:
     def edit_context(
         self,
         project_rate: FrameRate,
-        timeline_start: int = 0,
         mode: frames.TimecodeMode = "source",
     ) -> frames.EditContext:
         """What this row's In and Out need to become timecode, and back again.
@@ -649,8 +780,10 @@ class ShotRow:
         (section 5). Building it in two places is how a display and its editor come to
         disagree about which frame an hour is.
 
-        `timeline_start` belongs to the turnover rather than the row, because it is a
-        fact about one timeline, so it is passed in. The record anchor is the clip's
+        `record_in` is the EDL's own record frame, `01:00:00:00` at 24 being 86400, so it
+        is the record timecode as it stands and nothing is added to it (review, 2026-11-08:
+        a `Turnover.timeline_start` that nothing set was added here, and would have put a
+        shot an hour late). The record anchor is the clip's
         record start paired with **the snapshot's** In: that pairing is where the
         turnover put this clip, and it does not move when the editor trims, which is
         what keeps the mapping linear rather than sliding with every edit.
@@ -662,7 +795,7 @@ class ShotRow:
             fps=rate.as_float(),
             source_start=source_start,
             source_start_timecode=media.start_timecode if media and media.start_timecode else 0,
-            record_start_timecode=timeline_start + self.record_in,
+            record_start_timecode=self.record_in,
             record_start_source_frame=snapshot.in_frame if snapshot else source_start,
             mode=mode,
         )
@@ -694,6 +827,7 @@ class ShotRow:
             "audio": self.audio.to_dict() if self.audio else None,
             "audio_clip_count": self.audio_clip_count,
             "source_encoding": self.source_encoding,
+            "csv_input_color_space": self.csv_input_color_space,
             "source_encoding_origin": self.source_encoding_origin,
             "approved": self.approved.to_dict() if self.approved else None,
             "grade": self.grade.to_dict() if self.grade else None,
@@ -733,6 +867,7 @@ class ShotRow:
             audio=AudioInfo.from_dict(data["audio"]) if data.get("audio") else None,
             audio_clip_count=int(data.get("audio_clip_count", 0)),
             source_encoding=data.get("source_encoding"),
+            csv_input_color_space=str(data.get("csv_input_color_space", "")),
             source_encoding_origin=data.get("source_encoding_origin"),
             approved=InOut.from_dict(data["approved"]) if data.get("approved") else None,
             grade=Grade.from_dict(data["grade"]) if data.get("grade") else None,
@@ -744,7 +879,8 @@ class ShotRow:
             delivered_range=InOut.from_dict(data["delivered_range"]) if data.get("delivered_range") else None,
             freeze=bool(data.get("freeze", False)),
             deliverables=[Deliverable.from_dict(item) for item in data.get("deliverables", [])],
-            qc=[QCResult.from_dict(item) for item in data.get("qc", [])],
+            # QC-086, an HDRI's EXR not in the folder, went on 2026-10-30: Ben delivers it by hand.
+            qc=[QCResult.from_dict(item) for item in data.get("qc", []) if item.get("rule_id") != "QC-086"],
         )
 
 
@@ -780,7 +916,7 @@ class Turnover:
     turnover_id: str
     folder: Path
     edl_path: Path | None = None
-    """Ben's EDL, the carrier of the approved cut (OQ-74). Colour is in the AMFs beside it."""
+    """Ben's EDL, the carrier of the approved cut (OQ-74). Color is in the AMFs beside it."""
 
     csv_path: Path | None = None
     """Ben's metadata CSV, the carrier of identity and encoding.
@@ -789,23 +925,12 @@ class Turnover:
     has been archived still says what it was scanned from.
     """
 
-    timeline_start: int = 0
-    """The timeline's own start, in frames. `01:00:00:00` at 24 is 86400.
-
-    Record timecode is only meaningful against it: `ShotRow.record_in` is measured from
-    the timeline's zero, and an edit that starts at an hour is the normal case, so a row
-    shown without this reads an hour early. Kept on the turnover because it is a fact
-    about one timeline and a batch holds several. Additive, so the schema version does
-    not move and a batch saved before this reads back as zero, which is what a timeline
-    starting at zero would say anyway.
-    """
-
     color_session_edl: Path | None = None
-    """The final EDL of the colour session ingested for this turnover, or None.
+    """The final EDL of the color session ingested for this turnover, or None.
 
     **Per turnover rather than per batch** (QC-008), because turnovers arrive on
     different days and the grade for one is finished while the next is still being shot:
-    one turnover can be waiting on colour while another renders. **On the batch rather
+    one turnover can be waiting on color while another renders. **On the batch rather
     than in the app settings**, for the reason UI_SPEC section 13 gives for the two
     roots: it is a record of what this work was rendered from, not a preference, so
     reopening a `.pibatch` restores it and a second batch does not disturb it.
@@ -846,7 +971,6 @@ class Turnover:
             "folder": str(self.folder),
             "edl_path": str(self.edl_path) if self.edl_path else None,
             "csv_path": str(self.csv_path) if self.csv_path else None,
-            "timeline_start": self.timeline_start,
             "color_session_edl": str(self.color_session_edl) if self.color_session_edl else None,
             "ale_path": str(self.ale_path) if self.ale_path else None,
             "number": self.number,
@@ -867,7 +991,6 @@ class Turnover:
             folder=Path(data["folder"]),
             edl_path=_as_path(data.get("edl_path")),
             csv_path=_as_path(data.get("csv_path")),
-            timeline_start=int(data.get("timeline_start", 0)),
             color_session_edl=_as_path(data.get("color_session_edl")),
             ale_path=_as_path(data.get("ale_path")),
             number=data.get("number"),

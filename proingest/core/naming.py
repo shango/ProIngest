@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +20,11 @@ DEFAULT_SHOW_PATTERN = r"[A-Z]{2,6}"
 
 ELEMENT_TYPES = ("pl", "cp", "el", "wit")
 """`re`, the recon plate, was retired for `recon` (user, 2026-10-27): `RECON_KIND`."""
+
+RETIRED_RECON_KIND = "re"
+"""The recon plate's kind before 2026-10-27. Never built; a name with it still reads back
+(`parse_output_name`) so an old `MELT0001_re01_raw_4k_v02` counts as a version (review,
+2026-11-11), and a batch saved with it reads it as `RECON_KIND` (`batchfile.load`)."""
 AUX_NAMES = ("colorChart", "mirrorBall", "greyBall", "sizeRef")
 
 CLIP_TYPES = ELEMENT_TYPES + AUX_NAMES
@@ -46,11 +52,9 @@ its timeline event (user, 2026-10-07)."""
 LDRI_KIND = "LDRI"
 """An LDRI's `Shot Type` (user, 2026-10-08): an HDRI whose file is a JPG or PNG. Treated as
 an HDRI throughout (`ShotIdentity.is_hdri` is true of both, and so is `qc.is_hdri`), except
-that its file is delivered byte for byte under its own extension and the stringout shows it,
-or its pre-render, as it is, with no grade."""
-
-LDRI_EXTENSIONS = (".jpg", ".jpeg", ".png")
-"""What an LDRI's file is, and so what its delivered copy ends with."""
+that the stringout shows it, or its pre-render, as it is, with no grade. Neither file is the
+tool's to deliver since 2026-10-30; a copy delivered before then still reads back
+(`parse_output_name`) and counts as a version."""
 
 HDRI_SHOT_TYPE = re.compile(r"(?P<kind>hdri|ldri)(?P<index>\d{1,2})?", re.IGNORECASE)
 """`HDRI01`, `HDRI02`, `LDRI01`, as the CSV writes it, in any case; a bare `HDRI` is `HDRI01`
@@ -79,7 +83,7 @@ shows it as it is, for the event's length."""
 
 AVIDREF_KIND = "avidRef"
 """An Avid reference's `Shot Type`, `avidRef01`, `avidRef02` (QC-088, user 2026-10-15). Not in
-`CLIP_TYPES` and never graded: its colour is baked in. Delivered as it is, never as an EXR (user,
+`CLIP_TYPES` and never graded: its color is baked in. Delivered as it is, never as an EXR (user,
 2026-10-22): a movie as an mp4, a still as itself (`as_is_file`); the stringout plays its cut as
 it is. The one place the spelling lives, since it may change again: it was `preVis01` in 0.5.44
 and `pl01_avidref` in 0.5.45."""
@@ -87,7 +91,7 @@ and `pl01_avidref` in 0.5.45."""
 MEAS_KIND = "meas"
 RECON_KIND = "recon"
 """A measurement's and a recon's `Shot Type`, `meas01`, `recon02` (QC-088, user 2026-10-27): never
-colour corrected and delivered as an Avid reference is, never as an EXR. `recon` replaces `re`."""
+color corrected and delivered as an Avid reference is, never as an EXR. `recon` replaces `re`."""
 
 AS_IS_KINDS = (AVIDREF_KIND, MEAS_KIND, RECON_KIND)
 """The kinds delivered as they are (`as_is_file`): a movie as an mp4, a still as itself."""
@@ -147,11 +151,13 @@ class ShotIdentity:
     def show(self) -> str:
         """`MELT` out of `MELT0001`, which is the delivery's top folder.
 
-        Taken off the shot code rather than carried, because a shot code is letters then
+        Taken off the shot code rather than carried, because a shot code is a show then
         four digits by grammar (NAMING_SPEC section 1) and carrying it would be a second
-        place for the two to disagree.
+        place for the two to disagree. Everything before the four digits, not the code
+        with its digits stripped: a custom show pattern may allow a digit, and `AB10001`
+        is show `AB1` as `parse_shot_code` reads it (review, 2026-11-11).
         """
-        return self.shot_code.rstrip("0123456789")
+        return self.shot_code[:-4]
 
     @property
     def is_still(self) -> bool:
@@ -242,6 +248,26 @@ def witness_plate(written: str) -> str:
     return "pl" + (witness["plate"][2:] or "1").zfill(2)
 
 
+def show_pattern_problem(pattern: str) -> str | None:
+    """Why a show prefix pattern cannot be used, or None when it can. Empty is fine.
+
+    It has to compile on its own, so a stray `)` cannot close the `show` group early,
+    and inside every pattern this module builds around it, so it cannot reuse a group
+    name those take, such as `(?P<show>...)`. The parsers themselves are asked, so the
+    check cannot drift from them. Settings and the command line both ask here (review,
+    2026-11-08): an unusable pattern raised `re.error` out of every scan and plan.
+    """
+    if not pattern:
+        return None
+    try:
+        re.compile(pattern)
+        parse_shot_code("", pattern)
+        parse_output_name("", pattern)
+    except re.error as exc:
+        return f"not a usable pattern: {exc}"
+    return None
+
+
 def parse_shot_code(code: str, show_pattern: str = DEFAULT_SHOW_PATTERN) -> tuple[str, str] | None:
     """Split `MELT0001` into show and shot number.
 
@@ -255,6 +281,8 @@ def parse_shot_code(code: str, show_pattern: str = DEFAULT_SHOW_PATTERN) -> tupl
 
 
 def _ver(version: int) -> str:
+    """`v07`: two digits at least, and as many as a version past 99 needs, which the parse
+    patterns read back (`\\d{2,}`) so `v100` still counts toward the next version."""
     return f"v{version:02d}"
 
 
@@ -297,23 +325,6 @@ def aux_still_exr(identity: ShotIdentity, version: int) -> str:
     return f"{identity.shot_code}_{identity.kind}_{identity.index}_4k_{_ver(version)}.exr"
 
 
-def hdri_exr(identity: ShotIdentity, version: int) -> str:
-    """`SECA0009_pl01_HDRI01_v01.exr`: the HDRI, copied byte for byte (user, 2026-10-07)."""
-    if identity.kind != HDRI_KIND:
-        raise ValueError(f"an HDRI must have kind {HDRI_KIND!r}, got {identity.kind!r}")
-    return f"{hdri_label(identity)}_{_ver(version)}.exr"
-
-
-def ldri_image(identity: ShotIdentity, version: int, suffix: str) -> str:
-    """`SECA0009_pl01_LDRI01_v01.jpg`: the LDRI, copied byte for byte under the extension it
-    came with (user, 2026-10-08)."""
-    if not identity.is_ldri:
-        raise ValueError(f"an LDRI must have kind {LDRI_KIND!r}, got {identity.kind!r}")
-    if suffix.lower() not in LDRI_EXTENSIONS:
-        raise ValueError(f"an LDRI must be one of {LDRI_EXTENSIONS}, got {suffix!r}")
-    return f"{hdri_label(identity)}_{_ver(version)}{suffix.lower()}"
-
-
 def as_is_file(identity: ShotIdentity, version: int, suffix: str) -> str:
     """`INCA5002_avidRef01_v01.mp4`, `INCA5002_meas01_v01.mp4`, or `.png` or `.jpg` for a held
     still: no size tag (user, 2026-10-22 and 2026-10-27)."""
@@ -322,6 +333,12 @@ def as_is_file(identity: ShotIdentity, version: int, suffix: str) -> str:
     if suffix.lower() not in (".mp4", *AS_IS_STILL_EXTENSIONS):
         raise ValueError(f"{identity.kind} is delivered as an mp4, a JPG or a PNG, got {suffix!r}")
     return f"{shot_label(identity)}_{_ver(version)}{suffix.lower()}"
+
+
+def metadata_csv(shot_code: str, version: int) -> str:
+    """`EVAN1003_metadata_v01.csv`: the shot's plate metadata, a row per plate (OQ-120).
+    Keyed to the shot code, at the version its plates were delivered at."""
+    return f"{shot_code}_metadata_{_ver(version)}.csv"
 
 
 def hdri_prerender_mp4(identity: ShotIdentity, version: int) -> str:
@@ -345,7 +362,7 @@ STRINGOUT_SUFFIX = ".mp4"
 
 _STRINGOUT = re.compile(
     r"^turnover(?P<number>\d{3,})_(?P<month>\d{2})_(?P<day>\d{2})_(?P<year>\d{2}|\d{4})_"
-    r"(?P<shooter>.+)_SO_v(?P<ver>\d{2})\.mp4$"
+    r"(?P<shooter>.+)_SO_v(?P<ver>\d{2,})\.mp4$"
 )
 
 
@@ -411,6 +428,39 @@ def reports_dir(delivery_root: Path, show: str) -> Path:
     return delivery_root / show / "_reports"
 
 
+REPORT_DATE = "%Y%m%d"
+"""The `<date>` in a report's name: `YYYYMMDD`, so a report that sorts by name sorts by date.
+Not the turnover's two digit dates, which are for turnover-dated names only (user, 2026-10-05)."""
+
+_UNSAFE_IN_A_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+"""A path separator, a character Windows refuses in a filename, or a control character."""
+
+
+def report_batch_name(name: str) -> str:
+    """A batch's name as it goes into a report's filename: anything that would make a folder
+    (`melt/day1`) or that Windows refuses (`<>:"/\\|?*`) becomes `_` (review, 2026-11-11)."""
+    return _UNSAFE_IN_A_NAME.sub("_", name)
+
+
+def _report(prefix: str, batch_name: str, when: date, suffix: str) -> str:
+    return f"{prefix}_{report_batch_name(batch_name)}_{when.strftime(REPORT_DATE)}{suffix}"
+
+
+def qc_log_xlsx(batch_name: str, when: date) -> str:
+    """`qc_ingest_log_<batch>_<YYYYMMDD>.xlsx`, NAMING_SPEC section 5."""
+    return _report("qc_ingest_log", batch_name, when, ".xlsx")
+
+
+def shot_tracker_xlsx(batch_name: str, when: date) -> str:
+    """`shot_tracker_<batch>_<YYYYMMDD>.xlsx`, NAMING_SPEC section 5."""
+    return _report("shot_tracker", batch_name, when, ".xlsx")
+
+
+def fixit_report_html(batch_name: str, when: date) -> str:
+    """`fixit_report_<batch>_<YYYYMMDD>.html`, beside the two spreadsheets (NAMING_SPEC section 5)."""
+    return _report("fixit_report", batch_name, when, ".html")
+
+
 USER_FOLDERS = ("User_Generated", "User_Uploads")
 """Two empty folders at the top of the delivery root for the user's own files (user,
 2026-10-06). The tool makes them and never reads, writes or removes anything inside."""
@@ -431,6 +481,7 @@ OutputKind = Literal[
     "hdri",
     "hdri_ref",
     "avidref",
+    "metadata_csv",
 ]
 
 
@@ -452,16 +503,21 @@ class ParsedOutput:
 def _output_patterns(show_pattern: str) -> list[tuple[OutputKind, re.Pattern[str]]]:
     """One anchored pattern per kind. Mutually exclusive on the literal kind segment."""
     shot = rf"(?P<show>{show_pattern})(?P<shot>\d{{4}})"
-    sc = rf"{shot}_(?:(?P<plate>pl\d{{2}})_(?={WITNESS_KIND}))?(?P<type>{_TYPES})(?P<idx>\d{{2}})"
-    v = r"v(?P<ver>\d{2})"
+    # `re` is read and never built (`RETIRED_RECON_KIND`); `recon01` cannot match it, since
+    # the two digits must follow `re` directly.
+    types = f"{_TYPES}|{RETIRED_RECON_KIND}"
+    sc = rf"{shot}_(?:(?P<plate>pl\d{{2}})_(?={WITNESS_KIND}))?(?P<type>{types})(?P<idx>\d{{2}})"
+    # At least two digits and four: `_ver` and `frame_in_sequence` write more past 99 and 9999.
+    v = r"v(?P<ver>\d{2,})"
     res = r"(?P<res>4k|HD)"
     return [
-        ("raw_frame", re.compile(rf"^{sc}_raw_{res}_{v}\.(?P<frame>\d{{4}})\.exr$")),
+        ("raw_frame", re.compile(rf"^{sc}_raw_{res}_{v}\.(?P<frame>\d{{4,}})\.exr$")),
         ("raw_dir", re.compile(rf"^{sc}_raw_{res}_{v}$")),
         ("ref_mp4", re.compile(rf"^{sc}_ref_{res}_{v}\.mp4$")),
         ("audio", re.compile(rf"^{sc}_audio_{v}\.wav$")),
         ("aux_still", re.compile(rf"^{shot}_(?P<aux>{_AUX})_(?P<auxidx>\d{{2}})_4k_{v}\.exr$")),
-        # `_?`: an HDRI delivered before 2026-10-27 has `HDRI_01`; it still counts as a version.
+        # An HDRI or LDRI copied before 2026-10-30 still counts as a version, and one delivered
+        # before 2026-10-27 has `HDRI_01` (`_?`). Nothing writes these names any more.
         ("hdri", re.compile(rf"^{shot}_{HDRI_ELEMENT}_(?P<aux>{HDRI_KIND})_?(?P<auxidx>\d{{2}})_{v}\.exr$")),
         (
             "hdri",
@@ -479,6 +535,7 @@ def _output_patterns(show_pattern: str) -> list[tuple[OutputKind, re.Pattern[str
             "avidref",
             re.compile(rf"^{shot}_(?P<aux>{_AS_IS})(?P<auxidx>\d{{2}})_{v}\.(?P<ext>mp4|jpe?g|png)$"),
         ),
+        ("metadata_csv", re.compile(rf"^{shot}_metadata_{v}\.csv$")),
     ]
 
 

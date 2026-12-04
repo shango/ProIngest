@@ -23,7 +23,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator, Iterable, Sequence
+import threading
+import time
+from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -32,7 +34,7 @@ from typing import IO, Any
 import numpy as np
 import numpy.typing as npt
 
-from proingest.core import frames
+from proingest.core import color, frames
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +51,8 @@ encode. Zero, which changes nothing, everywhere else."""
 DEFAULT_TIMEOUT = 120
 
 DECODE_TIMEOUT = 600
-"""Only bounds the wait after the last frame is read; the read itself is unbounded."""
+"""Seconds a decode may go without a frame, and the wait after the last one: a read stalled
+on a slow mount is killed rather than hanging its worker (review, 2026-11-11)."""
 
 DECODE_PIXEL_FORMAT = "gbrpf32le"
 """COLOR_AND_FORMAT section 7. Planar float32, so nothing quantises on the way out."""
@@ -102,6 +105,9 @@ def current_override() -> Path | None:
     return _OVERRIDE
 
 
+_OTHER_TOOL = {"ffmpeg": "ffprobe", "ffprobe": "ffmpeg"}
+
+
 def resolve_tool(tool: str, override: Path | None = None) -> Path:
     """Locate `ffmpeg` or `ffprobe`.
 
@@ -113,6 +119,11 @@ def resolve_tool(tool: str, override: Path | None = None) -> Path:
     override = override if override is not None else _OVERRIDE
     if override is not None:
         candidate = override / _platform_binary(tool) if override.is_dir() else override
+        if not override.is_dir() and override.stem.casefold().startswith(_OTHER_TOOL[tool]):
+            # `ffmpeg` pasted in answers for `ffprobe` beside it: every probe ran ffmpeg,
+            # which refused ffprobe's options, and nothing scanned (review, 2026-11-11).
+            # Only the other tool's name is redirected, so `ffmpeg7` is still ffmpeg.
+            candidate = override.parent / _platform_binary(tool)
         if candidate.is_file():
             return candidate
         raise FFmpegNotFound(f"{tool} override {override} does not exist")
@@ -138,23 +149,214 @@ def command_line(command: Sequence[str]) -> str:
 
 
 def run(command: list[str], timeout: int = DEFAULT_TIMEOUT) -> subprocess.CompletedProcess[str]:
-    """Run a command, logging it verbatim first. Does not raise on a non-zero exit.
+    """Run a command, logging it verbatim first. Does not raise on a non-zero exit, nor on a
+    timeout, which comes back as exit -1 with the reason as its stderr: every caller turns a
+    failed exit into its own error (QC-014 for a probe), and a probe stalled on a slow mount
+    was a crash of the whole scan (review, 2026-11-11).
 
     The output is read as UTF-8, which is what ffmpeg writes on every platform, rather
     than in the locale's encoding: on Windows that is cp1252, and a non-ASCII name in
     ffprobe's JSON would come back garbled or not at all.
     """
     log.info("running: %s", command_line(command))
-    return subprocess.run(
+    process = _spawn(
         command,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
-        check=False,
-        creationflags=_NO_WINDOW,
     )
+    # The watchdog is the timeout, and a set cancel reaches the child through it: a
+    # worker's reference encode, audio extract or JPG is killed on Stop rather than
+    # finished (review, 2026-11-11). It is never ticked, so it bounds the whole run.
+    watchdog = _Watchdog(process, timeout)
+    try:
+        stdout, stderr = process.communicate()
+    finally:
+        watchdog.stop()
+        _reap(process)
+    if watchdog.reason:
+        log.warning("%s: %s", command[0], watchdog.reason)
+        return subprocess.CompletedProcess(command, -1, "", watchdog.reason)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+# --- Every child this process starts, so none outlives it (review, 2026-11-11). ---
+
+_POLL = 0.25
+"""Seconds between a watchdog's looks at the cancel and the clock."""
+
+_CANCELED: Callable[[], bool] | None = None
+"""Whether the run this process works for was stopped. Set in a render worker only, at its
+initialiser, as the override is: the child it is waiting on is then killed rather than
+left to finish (`_Watchdog`). Elsewhere nothing stops a child but its timeout."""
+
+_LIVE: set[subprocess.Popen[Any]] = set()
+"""The children running now, for `kill_children`."""
+
+
+def set_cancel(check: Callable[[], bool] | None) -> None:
+    """The cancel every later child of this process is killed on, or None for none."""
+    global _CANCELED
+    _CANCELED = check
+
+
+def kill_children() -> None:
+    """Kill every child still running. A render worker the pool terminates calls it on its
+    way out (POSIX), so its encode is not left writing the `.part` the retry clears."""
+    for process in list(_LIVE):
+        if process.poll() is None:
+            process.kill()
+
+
+def _spawn(command: list[str], **options: Any) -> subprocess.Popen[Any]:
+    """Start a child, known to `kill_children` and, on Windows, in the kill-on-close job."""
+    process: subprocess.Popen[Any] = subprocess.Popen(command, creationflags=_NO_WINDOW, **options)
+    _LIVE.add(process)
+    _join_job(process.pid)
+    return process
+
+
+def _reap(process: subprocess.Popen[Any]) -> None:
+    """Leave a child dead and forgotten, whatever happened to it."""
+    try:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+    finally:
+        _LIVE.discard(process)
+
+
+class _Watchdog:
+    """Kill `process` when the run is canceled, or when `stall` seconds pass with no
+    `tick`. `reason` then says which, so the caller's error is not a bare short read."""
+
+    def __init__(self, process: subprocess.Popen[Any], stall: float) -> None:
+        self.reason = ""
+        self._process = process
+        self._stall = stall
+        self._last = time.monotonic()
+        self._done = threading.Event()
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def tick(self) -> None:
+        self._last = time.monotonic()
+
+    def stop(self) -> None:
+        self._done.set()
+
+    def _watch(self) -> None:
+        while not self._done.wait(_POLL):
+            if _CANCELED is not None and _CANCELED():
+                self.reason = "canceled"
+            elif time.monotonic() - self._last > self._stall:
+                self.reason = f"timed out after {self._stall:g} s"
+            else:
+                continue
+            if self._process.poll() is None:
+                self._process.kill()
+            return
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class _BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_ulonglong),
+            ("WriteOperationCount", ctypes.c_ulonglong),
+            ("OtherOperationCount", ctypes.c_ulonglong),
+            ("ReadTransferCount", ctypes.c_ulonglong),
+            ("WriteTransferCount", ctypes.c_ulonglong),
+            ("OtherTransferCount", ctypes.c_ulonglong),
+        ]
+
+    class _ExtendedLimits(ctypes.Structure):
+        """JOBOBJECT_EXTENDED_LIMIT_INFORMATION."""
+
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimits),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _EXTENDED_LIMIT_INFORMATION = 9
+    _KILL_ON_JOB_CLOSE = 0x2000
+    _PROCESS_SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.SetInformationJobObject.argtypes = (
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    )
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    _job: int | None = None
+
+    def _kill_on_close_job() -> int | None:
+        """This process's one job object, made on first use and never closed: Windows
+        closes it when the process ends, however it ends, and kills what is in it. A pool
+        terminating a worker runs no handler there, so this is the only way its encode
+        stops with it (review, 2026-11-11)."""
+        global _job
+        if _job is None:
+            handle = _kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return None
+            info = _ExtendedLimits()
+            info.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
+            if not _kernel32.SetInformationJobObject(
+                handle, _EXTENDED_LIMIT_INFORMATION, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                _kernel32.CloseHandle(handle)
+                return None
+            _job = int(handle)
+        return _job
+
+    def _join_job(pid: int) -> None:
+        """Put a child in the job. Best effort: one that cannot join runs as before, and
+        the retry's patience (`render._prepare`) waits out what it holds."""
+        job = _kill_on_close_job()
+        process = _kernel32.OpenProcess(_PROCESS_SET_QUOTA_AND_TERMINATE, False, pid)
+        if job is None or not process:
+            log.debug("ffmpeg child %d is not in a kill-on-close job: %d", pid, ctypes.get_last_error())
+            return
+        if not _kernel32.AssignProcessToJobObject(job, process):
+            log.debug("ffmpeg child %d could not join the job: %d", pid, ctypes.get_last_error())
+        _kernel32.CloseHandle(process)
+
+else:
+
+    def _join_job(pid: int) -> None:
+        """POSIX has no job objects; a terminated worker kills its children itself."""
 
 
 def probe_raw(path: Path, ffprobe: Path | None = None) -> dict[str, Any]:
@@ -455,26 +657,30 @@ def decode_frames(
     with tempfile.TemporaryFile() as errors:
         # stderr goes to a file rather than a pipe nobody drains: a decode that fails
         # on every frame can write more than a pipe buffer holds and deadlock.
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, creationflags=_NO_WINDOW)
+        process = _spawn(command, stdout=subprocess.PIPE, stderr=errors)
         stdout = process.stdout
         assert stdout is not None
+        # A read stalled on a slow mount, or a Stop, kills the decode, and the read then
+        # comes back short. A pipe read has no timeout of its own, and Windows pipes have
+        # no `select`, so a thread watches instead (review, 2026-11-11).
+        watchdog = _Watchdog(process, timeout)
         try:
             for index in range(expected):
+                watchdog.tick()
                 block = stdout.read(frame_bytes)
                 if len(block) != frame_bytes:
                     process.wait(timeout)
+                    why = watchdog.reason or _stderr_tail(errors)
                     raise FFmpegError(
-                        f"{source} gave {index} of {expected} frames from "
-                        f"{in_frame}-{out_frame}: {_stderr_tail(errors)}"
+                        f"{source} gave {index} of {expected} frames from {in_frame}-{out_frame}: {why}"
                     )
                 yield _frame_from_planes(block, width, height)
             if process.wait(timeout) != 0:
                 raise FFmpegError(f"decoding {source} failed: {_stderr_tail(errors)}")
         finally:
-            if process.poll() is None:
-                process.kill()
+            watchdog.stop()
             stdout.close()
-            process.wait()
+            _reap(process)
 
 
 VIEW_CODEC = ["-c:v", "utvideo", "-pix_fmt", "gbrp10le"]
@@ -509,7 +715,7 @@ def write_frames(
     log.info("running: %s", command_line(command))
     written = 0
     with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors, creationflags=_NO_WINDOW)
+        process = _spawn(command, stdin=subprocess.PIPE, stderr=errors)
         stdin = process.stdin
         assert stdin is not None
         try:
@@ -524,9 +730,7 @@ def write_frames(
             process.wait(timeout)
             raise FFmpegError(f"writing {destination.name} failed: {_stderr_tail(errors)}") from exc
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
+            _reap(process)
     return written
 
 
@@ -571,7 +775,7 @@ def extract_audio_command(
         "-vn",
         "-map",
         "0:a:0",
-        *(["-af", _audio_fit(tempo, duration)] if duration is not None else []),
+        *(["-af", _audio_fit(tempo, duration, max(0.0, -skip))] if duration is not None else []),
         "-c:a",
         "pcm_s16le",
         "-f",
@@ -580,10 +784,18 @@ def extract_audio_command(
     ]
 
 
-def _audio_fit(tempo: float, duration: float) -> str:
-    """Speed the sound up to the picture's rate, then make it exactly `duration` long."""
-    fit = f"apad,atrim=duration={duration:.6f}"
-    return fit if tempo == 1.0 else f"atempo={tempo:.9f},{fit}"
+def _audio_fit(tempo: float, duration: float, delay: float = 0.0) -> str:
+    """Start the sound `delay` source seconds late (a picture extended before the cut a
+    separate wav covers), speed it up to the picture's rate, then make it exactly
+    `duration` output seconds long.
+
+    **`adelay` goes before `atempo`** (review, 2026-11-11): the delay is counted in source
+    frames, so the speed-up shortens it with the sound, and `atempo` ahead of `adelay` lost
+    both the delay and the length (2.0 s asked, about 1 s written)."""
+    chain = [f"adelay=delays={round(delay * 1000)}:all=1"] if delay > 0 else []
+    if tempo != 1.0:
+        chain.append(f"atempo={tempo:.9f}")
+    return ",".join([*chain, "apad", f"atrim=duration={duration:.6f}"])
 
 
 def extract_audio(
@@ -606,7 +818,7 @@ def extract_audio(
 def still_jpg_command(
     source: str, destination: Path, frame: int, is_sequence: bool, ffmpeg: Path | None = None
 ) -> list[str]:
-    """One frame of `source` as a JPG, its pixels as they are: an Avid reference's colour is
+    """One frame of `source` as a JPG, its pixels as they are: an Avid reference's color is
     baked in, so no transform is applied. `frame` is the first frame number of a sequence.
 
     `-f image2` and `-update 1` for the same reason `extract_audio_command` states `-f wav`:
@@ -682,7 +894,10 @@ def pad_filter(canvas: tuple[int, int]) -> str:
     return f"pad={canvas[0]}:{canvas[1]}:trunc((ow-iw)/4)*2:trunc((oh-ih)/4)*2:black"
 
 
-DEFAULT_DISPLAY = "sRGB - Display"
+DEFAULT_DISPLAY = color.DEFAULT_VIEW[0]
+"""What a reference is labelled for when nothing names a display: the display its pixels
+were rendered for, `color.DEFAULT_VIEW`. It said sRGB over Gamma 2.2 pixels (review,
+2026-11-11)."""
 
 REFERENCE_TRANSFERS: dict[str, tuple[str, str]] = {
     "sRGB - Display": ("iec61966-2-1", "iec61966-2-1"),
@@ -731,7 +946,7 @@ is not something the delivered look should depend on.
 
 LUT_INTERPOLATION = "tetrahedral"
 """`lut3d` already defaults to this. It is written out for the same reason
-`color.INTERPOLATION` exists: trilinear is visibly worse on saturated colour and it is
+`color.INTERPOLATION` exists: trilinear is visibly worse on saturated color and it is
 a one word difference nobody notices being wrong."""
 
 
@@ -788,6 +1003,7 @@ def encode_command(
     audio_format: Sequence[str] = (),
     display: str = DEFAULT_DISPLAY,
     insets: Sequence[Inset] = (),
+    pad_short: bool = False,
 ) -> list[str]:
     """The command that encodes `[in_frame, out_frame]` to one reference mp4.
 
@@ -799,6 +1015,11 @@ def encode_command(
 
     With `hold` longer than the range, the last frame is repeated until the reference
     is `hold` frames long: a freeze delivers one frame shown for five seconds.
+
+    `pad_short` repeats the last frame that decodes until the output is as long as asked,
+    for a stringout segment: turnover150's `C2075.MP4` says it holds 388 frames and decodes
+    386, so a cut to its end came out two short and the stringout failed its frame count. A
+    deliverable never pads; a short one fails its own check.
 
     The seek is `decode_command`'s, for the same reasons: `-start_number` for a
     sequence, the frame-counting `trim` filter for a container, never `-ss`, which
@@ -824,7 +1045,7 @@ def encode_command(
       infer a muxer from. This is the same trap `extract_audio_command` documents.
     - **Both matrices are stated.** In through `to_rgb`, from the file's own tags, and
       out with `REFERENCE_TO_YUV`. Left to swscale, the conversion back to 4:2:0 used
-      BT.601 under a BT.709 tag, which shifts every saturated colour (F7).
+      BT.601 under a BT.709 tag, which shifts every saturated color (F7).
 
     `canvas` is the size the picture is letterboxed onto, given only when the source has
     another shape than the deliverable, which is how it keeps its shape (F9).
@@ -854,10 +1075,12 @@ def encode_command(
             f"trim=start_frame={in_frame}:end_frame={out_frame + 1}",
             "setpts=PTS-STARTPTS",
         ]
-    if written > count:
+    if written > count or pad_short:
         # Cut the range first: a sequence input runs on past it, and the hold repeats the
-        # range's last frame, not whatever follows it.
-        filters += [f"trim=end_frame={count}", f"tpad=stop_mode=clone:stop={written - count}"]
+        # range's last frame, not whatever follows it. Padding without end (-1) leaves the
+        # length to `-frames:v`, so a file that decodes short still fills it.
+        stop = -1 if pad_short else written - count
+        filters += [f"trim=end_frame={count}", f"tpad=stop_mode=clone:stop={stop}"]
     command += ["-i", source]
 
     if audio is not None:
@@ -914,7 +1137,7 @@ def encode_command(
             "-b:a",
             REFERENCE_AUDIO_BITRATE,
             "-af",
-            _audio_fit(audio_tempo, _seconds(written, rate)),
+            _audio_fit(audio_tempo, _seconds(written, rate), max(0.0, -audio_skip)),
             *audio_format,
         ]
     if timecode is not None:
@@ -936,8 +1159,9 @@ def drawtext_literal(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%")
 
 
-BURN_IN_BOX = "black@0.3"
-"""The semi-transparent rectangle behind every burn-in, 30% opaque (user, 2026-10-05)."""
+BURN_IN_BOX = "black@0.4"
+"""The semi-transparent rectangle behind every burn-in, 40% opaque (user, 2026-10-05; "just
+a hair darker" than the first 30%, 2026-11-30)."""
 
 BURN_IN_PADDING = 8
 """How far the rectangle reaches past the text on each side, in pixels."""
@@ -981,12 +1205,17 @@ def inset_graph(chain: Sequence[str], insets: Sequence[Inset], after: Sequence[s
         end = inset.start + inset.length
         links.append(
             f"movie={_filter_path(inset.path)},trim=start_frame={inset.start}:end_frame={end},"
-            f"setpts=PTS-STARTPTS,scale={inset.size[0]}:{inset.size[1]}:flags=lanczos"
-            f"{''.join(',' + step for step in inset.filters)}[p{index}]"
+            f"setpts=PTS-STARTPTS,scale={inset.size[0]}:{inset.size[1]}:flags=lanczos,"
+            f"{INSET_BORDER}{''.join(',' + step for step in inset.filters)}[p{index}]"
         )
         links.append(f"[m{index}][p{index}]overlay=x={inset.x}:y={inset.y}:eof_action=pass[m{index + 1}]")
     links.append(f"[m{len(insets)}]{','.join(after)}")
     return ";".join(links)
+
+
+INSET_BORDER = "drawbox=x=0:y=0:w=iw:h=ih:color=gray:t=2"
+"""A thin gray line around a picture in picture, inside its own edge so its size and place
+are unchanged (user, 2026-11-30)."""
 
 
 _OPTION_SPECIALS = "\\:'"

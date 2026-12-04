@@ -18,9 +18,10 @@ from pathlib import Path
 
 import pytest
 
-from build import build, bundle
+from build import build, bundle, fetch_ffmpeg
 from proingest import __version__
 from proingest.core import expiry, ffmpeg, stringout
+from proingest.core.assistant import knowledge
 
 DARWIN = bundle.MACOS
 WINDOWS = bundle.WINDOWS
@@ -101,6 +102,17 @@ class TestDatas:
         written = build.stamp_release(date(2026, 10, 5))
         assert expiry.read_stamp(written) == expiry.Expiry(date(2026, 10, 5))
 
+    def test_ask_s_docs_ship_on_the_mac_only(self) -> None:
+        """Ask reads them by path from `docs/` beside the package, the repo's own layout."""
+        assert bundle.ASK_DOCS == knowledge.SEARCHED
+        mac = {(src, dest) for src, dest in bundle.datas(DARWIN) if "/docs/" in src.replace("\\", "/")}
+        for name in bundle.ASK_DOCS:
+            source = bundle.REPO_ROOT / "docs" / name
+            assert source.is_file()
+            assert (str(source), str((Path("docs") / name).parent)) in mac
+        assert knowledge.DOCS_DIR == bundle.REPO_ROOT / "docs"
+        assert not any("/docs/" in src.replace("\\", "/") for src in self.sources(WINDOWS))
+
     def test_opentimelineio_is_not_bundled(self) -> None:
         """Gone 2026-09-23: `clf.read_final_edl` reads the EDL, and nothing imports otio."""
         assert not any("otio" in name or "opentimelineio" in name for name in self.sources(LINUX))
@@ -117,6 +129,76 @@ class TestDatas:
 class TestHiddenImports:
     def test_there_are_none_since_otio_went(self) -> None:
         assert bundle.hidden_imports() == []
+
+
+class TestAsk:
+    """mlx goes in only where Ask can run, and its Metal library stays beside its dylib."""
+
+    def test_nothing_of_ask_is_bundled_off_a_mac(self) -> None:
+        for platform in ("linux", bundle.WINDOWS):
+            assert not bundle.ask_bundled(platform)
+            assert bundle.ask_binaries(platform) == [] and bundle.hidden_imports(platform) == []
+
+    def test_a_mac_without_the_ask_extra_bundles_none_of_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+        assert not bundle.ask_bundled(bundle.MACOS)
+
+    def test_the_dylibs_and_the_metallib_go_to_one_folder(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lib = tmp_path / "mlx" / "lib"
+        lib.mkdir(parents=True)
+        for name in ("libmlx.dylib", "libjaccl.dylib", bundle.METALLIB):
+            (lib / name).write_bytes(b"x")
+        spec = type("Spec", (), {"submodule_search_locations": [str(tmp_path / "mlx")]})()
+        monkeypatch.setattr("importlib.util.find_spec", lambda name: spec)
+        collected = bundle.ask_binaries(bundle.MACOS)
+        assert [Path(source).name for source, _ in collected] == [
+            "libjaccl.dylib",
+            "libmlx.dylib",
+            bundle.METALLIB,
+        ]
+        assert {target for _, target in collected} == {str(bundle.MLX_LIB)}
+
+    def test_the_modules_mlx_lm_loads_by_name_are_listed(self) -> None:
+        assert "mlx_lm.models" in bundle.ASK_MODULES and "mlx_lm.tool_parsers" in bundle.ASK_MODULES
+        # mlx's extension imports `mlx._reprlib_fix` by name at start (phase 0, 2026-12-03).
+        assert "mlx" in bundle.ASK_MODULES
+
+
+class TestTheMetallibCheck:
+    def app(self, tmp_path: Path, *folders: str, metallib: tuple[str, ...] = ()) -> Path:
+        app = tmp_path / "ProIngest.app"
+        for folder in folders:
+            (app / folder).mkdir(parents=True, exist_ok=True)
+            (app / folder / "libmlx.dylib").write_bytes(b"x")
+        for folder in metallib:
+            (app / folder).mkdir(parents=True, exist_ok=True)
+            (app / folder / bundle.METALLIB).write_bytes(b"x")
+        return app
+
+    def test_a_metallib_beside_each_dylib_passes(self, tmp_path: Path) -> None:
+        lib = "Contents/Frameworks/mlx/lib"
+        assert build.check_mlx(self.app(tmp_path, lib, metallib=(lib,))) == [
+            tmp_path / "ProIngest.app" / lib / "libmlx.dylib"
+        ]
+
+    def test_a_symlinked_metallib_counts(self, tmp_path: Path) -> None:
+        app = self.app(tmp_path, "Contents/Frameworks/mlx/lib", metallib=("Contents/Resources/mlx/lib",))
+        (app / "Contents/Frameworks/mlx/lib" / bundle.METALLIB).symlink_to(
+            app / "Contents/Resources/mlx/lib" / bundle.METALLIB
+        )
+        assert len(build.check_mlx(app)) == 1
+
+    def test_a_second_copy_without_one_stops_the_build(self, tmp_path: Path) -> None:
+        lib = "Contents/Frameworks/mlx/lib"
+        app = self.app(tmp_path, lib, "Contents/Frameworks", metallib=(lib,))
+        with pytest.raises(build.BuildError, match=r"not beside Contents/Frameworks/libmlx\.dylib"):
+            build.check_mlx(app)
+
+    def test_no_dylib_at_all_stops_the_build(self, tmp_path: Path) -> None:
+        with pytest.raises(build.BuildError, match=r"no libmlx\.dylib"):
+            build.check_mlx(self.app(tmp_path))
 
 
 class TestInfoPlist:
@@ -168,6 +250,18 @@ class TestTheInstaller:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(build, "REPO_ROOT", tmp_path)
-        with pytest.raises(build.BuildError, match=r"ffmpeg\.exe, ffprobe\.exe missing"):
+        with pytest.raises(build.BuildError, match=r"ffprobe\.exe, LICENSE\.ffmpeg\.txt missing"):
             build.check_ffmpeg(WINDOWS)
         build.check_ffmpeg(LINUX)
+
+    def test_a_stale_ffmpeg_stops_a_build(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Review, 2026-11-08: the check tested only that the files existed, so a manual
+        build could package binaries from an older lock. They must hash as the lock says."""
+        monkeypatch.setattr(build, "REPO_ROOT", tmp_path)
+        spec = fetch_ffmpeg.load_spec(WINDOWS)
+        folder = tmp_path / bundle.FFMPEG_DIR
+        folder.mkdir(parents=True)
+        for entry in spec["downloads"]:
+            (folder / entry["dest_name"]).write_bytes(b"an older build")
+        with pytest.raises(build.BuildError, match="not the pinned build"):
+            build.check_ffmpeg(WINDOWS)

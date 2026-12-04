@@ -81,7 +81,7 @@ class TestThePages:
     def test_every_picture_it_shows_is_one_the_harness_takes(self, page: Path) -> None:
         """Otherwise the guide ships with a broken image and nothing says so."""
         for target in IMAGE.findall(text_of(page)):
-            assert target.startswith("images/"), target
+            assert target.startswith("img/"), target
             assert target.endswith(".png"), target
             assert Path(target).stem in screenshots.PICTURES, target
 

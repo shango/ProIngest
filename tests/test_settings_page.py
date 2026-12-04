@@ -22,13 +22,14 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QSpinBox,
     QWidget,
 )
 
-from proingest.core import color, exr, ffmpeg, logsetup, naming, qc
+from proingest.core import color, exr, ffmpeg, logsetup, naming, platecsv, qc
 from proingest.core import settings as core_settings
 from proingest.core.settings import AppSettings
 from proingest.ui import settings_form
@@ -43,7 +44,7 @@ class TestTheForm:
 
     def test_it_offers_every_section_the_spec_lists(self) -> None:
         titles = [section.title for section in settings_form.sections()]
-        assert titles == ["General", "Rules", "Colour", "Naming", "Output", "Advanced"]
+        assert titles == ["General", "Rules", "Color", "Naming", "Output", "Metadata CSV", "Advanced"]
 
     def test_the_sections_with_nothing_behind_them_say_so_and_are_disabled(self) -> None:
         """Disabled rather than absent, like the toolbar in M5.1: the shape is the spec."""
@@ -72,10 +73,22 @@ class TestTheForm:
         keys = [f.key for s in settings_form.sections() for f in s.fields]
         assert not [key for key in keys if "encoding" in key]
 
-    def test_the_pinned_colour_values_are_read_rather_than_copied(self) -> None:
+    def test_the_metadata_columns_show_the_default_and_keep_it_as_empty(self) -> None:
+        """An empty list is the default, so a later default reaches the user (OQ-120)."""
+        app = AppSettings()
+        values = settings_form.to_values(app, qc.RuleSettings())
+        assert values["app.metadata_columns"] == list(platecsv.DEFAULT_COLUMNS)
+        settings_form.apply_values(app, values)
+        assert app.metadata_columns == []
+        settings_form.apply_values(app, {"app.metadata_columns": ["Shot Code", " ISO ", "iso", ""]})
+        assert app.metadata_columns == ["Shot Code", "ISO"]
+        assert AppSettings.from_dict(app.to_dict()).metadata_columns == ["Shot Code", "ISO"]
+        assert AppSettings.from_dict({"metadata_columns": "ISO"}).metadata_columns == []
+
+    def test_the_pinned_color_values_are_read_rather_than_copied(self) -> None:
         values = settings_form.readonly_values()
         assert values["readonly.config"] == color.BUILTIN_CONFIG
-        assert color.ACES in values["readonly.colour_source"] and "AMF" in values["readonly.colour_source"]
+        assert color.ACES in values["readonly.color_source"] and "AMF" in values["readonly.color_source"]
         assert "AMF" in values["readonly.output_transform"]
 
     def test_values_round_trip_through_the_form(self) -> None:
@@ -198,6 +211,95 @@ class TestTheDialog:
         assert not [key for key in dialog.values() if key.startswith("readonly.")]
 
 
+class TestTheShowPattern:
+    """Review, 2026-11-08: the pattern was stored with no check that it compiled, and
+    every consumer raised `re.error` on one that did not: the scanner logged and dropped
+    the turnover, and Cancel Re-run raised out of a slot on the UI thread."""
+
+    BAD = ("[A-Z", "SEC(A", "A)(B", "(?P<show>SEC)", "(?P<shot>X)")
+
+    @pytest.mark.parametrize("pattern", BAD)
+    def test_a_pattern_that_cannot_be_used_says_why(self, pattern: str) -> None:
+        assert settings_form.show_pattern_problem(pattern)
+
+    @pytest.mark.parametrize("pattern", ["", "SEC[A-Z]", naming.DEFAULT_SHOW_PATTERN, "MELT|BRIK"])
+    def test_a_usable_pattern_has_no_problem(self, pattern: str) -> None:
+        assert settings_form.show_pattern_problem(pattern) is None
+
+    @pytest.mark.parametrize("pattern", BAD)
+    def test_one_stored_anyway_is_read_as_the_default(self, pattern: str) -> None:
+        """A hand edit, or a file saved before the page checked."""
+        assert settings_form.show_pattern_of(AppSettings(show_pattern=pattern)) == naming.DEFAULT_SHOW_PATTERN
+
+    def edit(self, dialog: SettingsDialog) -> QLineEdit:
+        box = editor(dialog, "app.show_pattern")
+        assert isinstance(box, QWidget)
+        found = box if isinstance(box, QLineEdit) else box.findChild(QLineEdit)
+        assert found is not None
+        return found
+
+    def problem(self, dialog: SettingsDialog) -> QLabel:
+        box = editor(dialog, "app.show_pattern")
+        assert isinstance(box, QWidget)
+        label = box.findChild(QLabel, "settings_problem")
+        assert label is not None
+        return label
+
+    def test_applying_one_keeps_the_pattern_in_use(self, qt_app: QApplication) -> None:
+        dialog = SettingsDialog(AppSettings(show_pattern="ABC"), qc.RuleSettings())
+        self.edit(dialog).setText("SEC(A")
+        app, _ = dialog.result_settings()
+        assert app.show_pattern == "ABC"
+
+    def test_the_problem_is_shown_under_the_field_while_typing(self, dialog: SettingsDialog) -> None:
+        assert self.problem(dialog).isHidden()
+        self.edit(dialog).setText("[A-Z")
+        assert not self.problem(dialog).isHidden()
+        assert "not a usable pattern" in self.problem(dialog).text()
+        self.edit(dialog).setText("SEC[A-Z]")
+        assert self.problem(dialog).isHidden()
+
+    def test_a_good_one_comes_back_out(self, dialog: SettingsDialog) -> None:
+        self.edit(dialog).setText(" SEC[A-Z] ")
+        app, _ = dialog.result_settings()
+        assert app.show_pattern == "SEC[A-Z]"
+
+
+class TestContradictoryValues:
+    """Review, 2026-11-11 (E12): Settings took a shortest shot above the longest, and a 0x0
+    resolution. Each is refused under its field, as the show pattern is, and Apply keeps
+    the values in use."""
+
+    def problem(self, dialog: SettingsDialog, key: str) -> QLabel:
+        return dialog._problems[key]
+
+    def test_a_shortest_shot_above_the_longest_is_refused(self, qt_app: QApplication) -> None:
+        rules = qc.RuleSettings(min_duration_frames=24, max_duration_frames=480)
+        dialog = SettingsDialog(AppSettings(), rules)
+        low, high = editor(dialog, "rules.min_duration_frames"), editor(dialog, "rules.max_duration_frames")
+        assert isinstance(low, QSpinBox) and isinstance(high, QSpinBox)
+        assert self.problem(dialog, "rules.max_duration_frames").isHidden()
+        low.setValue(600)
+        assert not self.problem(dialog, "rules.max_duration_frames").isHidden()
+        _, applied = dialog.result_settings()
+        assert (applied.min_duration_frames, applied.max_duration_frames) == (24, 480)
+        high.setValue(700)
+        assert self.problem(dialog, "rules.max_duration_frames").isHidden()
+        _, applied = dialog.result_settings()
+        assert (applied.min_duration_frames, applied.max_duration_frames) == (600, 700)
+
+    @pytest.mark.parametrize("typed", ["0x0", "3840x0", "0 x 2160"])
+    def test_a_resolution_with_a_zero_is_refused(self, dialog: SettingsDialog, typed: str) -> None:
+        edit = editor(dialog, "rules.target_resolution")
+        assert isinstance(edit, QLineEdit)
+        edit.setText(typed)
+        assert not self.problem(dialog, "rules.target_resolution").isHidden()
+        _, applied = dialog.result_settings()
+        assert applied.target_resolution == qc.RuleSettings().target_resolution
+        edit.setText("1920x1080")
+        assert self.problem(dialog, "rules.target_resolution").isHidden()
+
+
 class TestApplyingFromTheWindow:
     """What an Apply reaches: the file, the open batch, and the checks."""
 
@@ -222,6 +324,7 @@ class TestApplyingFromTheWindow:
         """A batch keeps its own copy, so changing these later cannot re-judge it."""
 
         def edit(dialog: SettingsDialog) -> None:
+            dialog._editors["rules.max_duration_frames"].setValue(1000)  # type: ignore[attr-defined]
             dialog._editors["rules.min_duration_frames"].setValue(400)  # type: ignore[attr-defined]
 
         window.set_batch(batch(row()))
@@ -232,6 +335,7 @@ class TestApplyingFromTheWindow:
         """The whole point of the Rules section: the list says so immediately."""
 
         def edit(dialog: SettingsDialog) -> None:
+            dialog._editors["rules.max_duration_frames"].setValue(1000)  # type: ignore[attr-defined]
             dialog._editors["rules.min_duration_frames"].setValue(400)  # type: ignore[attr-defined]
 
         window.set_batch(batch(row()))
@@ -244,6 +348,7 @@ class TestApplyingFromTheWindow:
         """A commit re-runs the row's rules; they must be the ones Apply just wrote."""
 
         def edit(dialog: SettingsDialog) -> None:
+            dialog._editors["rules.max_duration_frames"].setValue(1000)  # type: ignore[attr-defined]
             dialog._editors["rules.min_duration_frames"].setValue(400)  # type: ignore[attr-defined]
 
         window.set_batch(batch(row()))

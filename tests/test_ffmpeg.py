@@ -12,15 +12,18 @@ to prevent.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from proingest.core import ffmpeg, media, stringout
+from proingest.core import color, ffmpeg, media, stringout
 from tests.fixtures import media as fixtures
 
 WIDTH, HEIGHT = fixtures.SMALL
@@ -204,7 +207,7 @@ class TestChannelOrder:
     """`gbrpf32le` is planar G, B, R. Getting this wrong swaps red and blue silently."""
 
     def test_red_green_and_blue_land_in_that_order(self, tmp_path: Path) -> None:
-        source = fixtures.make_solid_dpx(tmp_path / "flat.dpx", colour="0x804020")
+        source = fixtures.make_solid_dpx(tmp_path / "flat.dpx", color="0x804020")
         frame = decode(str(source), 0, 0)[0]
         red, green, blue = (float(frame[:, :, index].mean()) for index in range(3))
         assert red > green > blue
@@ -241,7 +244,7 @@ class TestTargetSize:
 
     def test_the_downscale_is_not_a_crop(self, tmp_path: Path) -> None:
         """A subsample would keep the corner values; an integrating filter averages."""
-        source = fixtures.make_solid_dpx(tmp_path / "flat.dpx", colour="0x804020")
+        source = fixtures.make_solid_dpx(tmp_path / "flat.dpx", color="0x804020")
         full = decode(str(source), 0, 0)[0]
         small = decode(str(source), 0, 0, target_size=HALF)[0]
         assert small.mean() == pytest.approx(float(full.mean()), abs=1e-3)
@@ -318,6 +321,16 @@ class TestAHeldReference:
         ffmpeg.encode_reference(str(source), output, 1003, 1003, is_sequence=True, rate="24/1", hold=24)
         assert ffmpeg.container_frame_count(output) == 24
 
+    def test_a_file_that_decodes_short_is_padded_to_the_length_asked(self, tmp_path: Path) -> None:
+        """Turnover150 (2026-10-30): `C2075.MP4` says 388 frames and decodes 386, so its stringout
+        segment came out two short. Here a ten frame file is asked for twelve."""
+        source = fixtures.make_mp4(tmp_path / "short.mp4", count=10)
+        for pad, expected in ((True, 12), (False, 10)):
+            output = tmp_path / f"padded_{pad}.mp4"
+            command = ffmpeg.encode_command(str(source), output, 0, 11, False, "24/1", pad_short=pad)
+            subprocess.run(command, check=True)
+            assert ffmpeg.container_frame_count(output) == expected
+
 
 class TestEncodeCommand:
     """The reference encode's argv. COLOR_AND_FORMAT section 3.
@@ -375,13 +388,16 @@ class TestEncodeCommand:
         assert command[command.index("-pix_fmt") + 1] == "yuv420p"
         assert command[command.index("-movflags") + 1] == "+faststart"
 
-    def test_the_output_is_tagged_bt709_with_an_srgb_transfer_by_default(self) -> None:
+    def test_the_output_is_tagged_for_the_default_views_display(self) -> None:
+        """Review, 2026-11-11 (C8): the default label was sRGB, over pixels rendered for
+        `color.DEFAULT_VIEW`'s Gamma 2.2."""
         command = ffmpeg.encode_command(
             "plate.mov", Path("out.mp4.part"), 0, 3, is_sequence=False, rate="24/1"
         )
+        assert color.DEFAULT_VIEW[0] == ffmpeg.DEFAULT_DISPLAY
         assert command[command.index("-color_primaries") + 1] == "bt709"
         assert command[command.index("-colorspace") + 1] == "bt709"
-        assert command[command.index("-color_trc") + 1] == "iec61966-2-1"
+        assert command[command.index("-color_trc") + 1] == "gamma22"
 
     @pytest.mark.parametrize(
         ("display", "transfer"),
@@ -426,7 +442,7 @@ class TestEncodeCommand:
             ffmpeg.lut_filter(Path("/tmp/lut/MELT0001_ref_HD_v01.cube")),
             "scale=out_color_matrix=bt709:out_range=limited",
             "format=yuv420p",
-            "setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv",
+            "setparams=color_primaries=bt709:color_trc=bt470m:colorspace=bt709:range=tv",
         ]
 
     def test_a_shaper_runs_just_before_the_cube(self) -> None:
@@ -458,7 +474,7 @@ class TestEncodeCommand:
         assert command[command.index("-vf") + 1] == (
             "scale=in_color_matrix=bt709:in_range=limited,format=gbrpf32le,"
             "scale=out_color_matrix=bt709:out_range=limited,format=yuv420p,"
-            "setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv"
+            "setparams=color_primaries=bt709:color_trc=bt470m:colorspace=bt709:range=tv"
         )
 
     def test_a_canvas_letterboxes_after_the_conversion(self) -> None:
@@ -474,7 +490,7 @@ class TestEncodeCommand:
             canvas=(3840, 2160),
         )
         assert command[command.index("-vf") + 1].endswith(
-            "format=yuv420p,setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=bt709:range=tv,"
+            "format=yuv420p,setparams=color_primaries=bt709:color_trc=bt470m:colorspace=bt709:range=tv,"
             "pad=3840:2160:trunc((ow-iw)/4)*2:trunc((oh-ih)/4)*2:black"
         )
 
@@ -663,7 +679,7 @@ class TestTheBurnInBox:
     def test_every_burn_in_sits_on_a_faint_black_box_the_font_s_height(self) -> None:
         """30% opacity, a little padding (user, 2026-10-05); one height whatever the glyphs."""
         drawn = ffmpeg.drawtext_filter(Path("t.txt"), Path("f.ttf"), 42, "0", "0")
-        assert ":box=1:boxcolor=black@0.3:boxborderw=8" in drawn
+        assert ":box=1:boxcolor=black@0.4:boxborderw=8" in drawn
         assert ":y_align=font" in drawn
 
 
@@ -724,3 +740,128 @@ class TestTheLoggedCommand:
         assert ffmpeg.command_line(command) == 'ffmpeg -i "My Drive/a b.mov"'
         monkeypatch.setattr(sys, "platform", "darwin")
         assert ffmpeg.command_line(command) == "ffmpeg -i 'My Drive/a b.mov'"
+
+
+class TestTheReviewOf20261111:
+    def binaries(self, folder: Path) -> tuple[Path, Path]:
+        folder.mkdir()
+        made = []
+        for tool in ("ffmpeg", "ffprobe"):
+            path = folder / ffmpeg._platform_binary(tool)
+            path.write_text("")
+            made.append(path)
+        return made[0], made[1]
+
+    def test_an_override_naming_ffmpeg_finds_ffprobe_beside_it(self, tmp_path: Path) -> None:
+        """The Settings help invites the binary itself; ffprobe was then ffmpeg."""
+        tool, probe = self.binaries(tmp_path / "bin")
+        assert ffmpeg.resolve_tool("ffprobe", override=tool) == probe
+        assert ffmpeg.resolve_tool("ffmpeg", override=tool) == tool
+
+    @pytest.mark.parametrize("stem", ["ffmpeg7", "ffmpeg-9.0.1", "ffmpeg_arm64", "my_ffmpeg"])
+    def test_an_override_with_its_own_name_is_used_as_given(self, stem: str, tmp_path: Path) -> None:
+        """Review, 2026-11-11 (C3): a renamed ffmpeg was looked for as `<folder>/ffmpeg`, a
+        file that is not there, and raised about one that is. Only ffprobe looks beside it."""
+        tool = tmp_path / ffmpeg._platform_binary(stem)
+        tool.write_text("")
+        assert ffmpeg.resolve_tool("ffmpeg", override=tool) == tool
+
+    def test_an_override_naming_ffprobe_finds_ffmpeg_beside_it(self, tmp_path: Path) -> None:
+        tool, probe = self.binaries(tmp_path / "bin")
+        assert ffmpeg.resolve_tool("ffmpeg", override=probe) == tool
+        assert ffmpeg.resolve_tool("ffprobe", override=probe) == probe
+
+    def test_a_timeout_is_a_failed_exit_not_a_crash(self) -> None:
+        """A probe stalled on a slow mount was a crash of the whole scan."""
+        result = ffmpeg.run([sys.executable, "-c", "import time; time.sleep(5)"], timeout=1)
+        assert result.returncode == -1 and "timed out" in result.stderr
+
+    def test_a_late_start_is_leading_silence_and_the_length_holds(self, tmp_path: Path) -> None:
+        """User, 2026-11-11: a wav covers only the cut, so a picture extended before the cut
+        hears silence until the cut's In."""
+        import wave
+
+        source = fixtures.make_wav(tmp_path / "a.wav", seconds=1.0)
+        out = tmp_path / "o.wav"
+        ffmpeg.extract_audio(source, out, skip=-0.25, duration=1.0)
+        with wave.open(str(out)) as read:
+            count, rate, channels = read.getnframes(), read.getframerate(), read.getnchannels()
+            samples = np.frombuffer(read.readframes(count), dtype=np.int16).reshape(-1, channels)
+        quarter = rate // 4
+        assert count == rate
+        assert np.abs(samples[: quarter - 100]).max() == 0 and np.abs(samples[quarter + 100 :]).max() > 0
+
+    def test_a_late_start_at_a_shooters_rate_keeps_its_length_and_onset(self, tmp_path: Path) -> None:
+        """Review, 2026-11-11 (C2): `atempo` before `adelay` lost both the length and the
+        delay of a 23.976 file's sound (2.0 s asked, about 1 s written, sound at 43 ms). The
+        delay is in source seconds, so it is applied before the speed-up and lands at
+        1.0 / 1.001 seconds of the output."""
+        import wave
+
+        source = fixtures.make_wav(tmp_path / "a.wav", seconds=3.0)
+        out = tmp_path / "o.wav"
+        ffmpeg.extract_audio(source, out, skip=-1.0, tempo=1.001, duration=2.0)
+        with wave.open(str(out)) as read:
+            count, rate, channels = read.getnframes(), read.getframerate(), read.getnchannels()
+            samples = np.frombuffer(read.readframes(count), dtype=np.int16).reshape(-1, channels)
+        onset, half_frame = round(rate / 1.001), rate // 48
+        loud = int(np.nonzero(np.abs(samples[:, 0]) > 1000)[0][0])
+        assert count == 2 * rate
+        # `atempo`'s window starts the sound a little early (19 ms on ffmpeg 6.1), never by
+        # as much as half a frame.
+        assert np.abs(samples[: onset - 2 * half_frame]).max() == 0 and abs(loud - onset) < half_frame
+
+    def test_the_reference_mp4_delays_before_it_speeds_up(self) -> None:
+        """The reference encode shares the chain, so its sound is in sync too."""
+        assert ffmpeg._audio_fit(1.001, 2.0, 1.0).split(",")[:2] == [
+            "adelay=delays=1000:all=1",
+            "atempo=1.001000000",
+        ]
+
+
+class TestAChildThatWillNotFinish:
+    """Review, 2026-11-11 (C5, C7): a decode stalled on a slow mount hung its worker, and Stop
+    reached a frame loop but never a reference encode, an audio extract or a JPG."""
+
+    @pytest.fixture
+    def stalls(self, tmp_path: Path) -> Path:
+        """A stand-in ffmpeg that writes nothing and never ends."""
+        if os.name == "nt":
+            pytest.skip("a shell script stands in for ffmpeg")
+        tool = tmp_path / "ffmpeg"
+        tool.write_text("#!/bin/sh\nexec sleep 30\n")
+        tool.chmod(0o755)
+        return tool
+
+    @pytest.fixture(autouse=True)
+    def no_cancel(self) -> Iterator[None]:
+        yield
+        ffmpeg.set_cancel(None)
+
+    def test_a_stalled_decode_is_killed(self, stalls: Path) -> None:
+        frames_out = ffmpeg.decode_frames("x.mov", (16, 8), 0, 9, ffmpeg=stalls, timeout=1)
+        started = time.monotonic()
+        with pytest.raises(ffmpeg.FFmpegError, match=r"gave 0 of 10 frames.*timed out after 1 s"):
+            next(frames_out)
+        assert time.monotonic() - started < 10
+
+    def test_stop_kills_a_decode(self, stalls: Path) -> None:
+        stop = threading.Event()
+        ffmpeg.set_cancel(stop.is_set)
+        threading.Timer(0.3, stop.set).start()
+        with pytest.raises(ffmpeg.FFmpegError, match="canceled"):
+            next(ffmpeg.decode_frames("x.mov", (16, 8), 0, 9, ffmpeg=stalls))
+
+    def test_stop_kills_a_run(self) -> None:
+        stop = threading.Event()
+        ffmpeg.set_cancel(stop.is_set)
+        threading.Timer(0.3, stop.set).start()
+        started = time.monotonic()
+        result = ffmpeg.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=60)
+        assert (result.returncode, result.stderr) == (-1, "canceled")
+        assert time.monotonic() - started < 10
+
+    def test_a_run_still_returns_what_it_said(self) -> None:
+        result = ffmpeg.run([sys.executable, "-c", "import sys; print('out'); sys.exit(3)"])
+        assert (result.returncode, result.stdout.strip()) == (3, "out")
+        assert not ffmpeg._LIVE

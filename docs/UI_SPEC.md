@@ -32,7 +32,7 @@ permanent status bar label says when it expires. Running from source never expir
 +------------------------------------------------------------------+
 | Fix-it report (a link, section 6.3)                              |
 +------------------------------------------------------------------+
-| Bottom dock (collapsible, tabs): Issues | Log | Deliverables (for selected row) |
+| Bottom dock (collapsible, tabs): Issues | Log | Deliverables | CSV View | Ask    |
 +------------------------------------------------------------------+
 | Status bar: scan/render progress bar, jobs running, ETA, GPU on/off |
 +------------------------------------------------------------------+
@@ -42,7 +42,7 @@ The list is still the hero. The metadata pane is a fixed-width reading surface b
 second workspace: it is read only, it never takes focus, and it collapses to nothing. See
 section 12.
 
-**The list is the only thing that writes to the model.** No viewers, no colour controls, no
+**The list is the only thing that writes to the model.** No viewers, no color controls, no
 editable metadata pane: In, Out, Shot Code, Notes and Skip are edited in their cells and
 nowhere else. That was true in the original spec, briefly untrue on 2026-09-11 when the
 viewers were given trim buttons, and is true again.
@@ -68,11 +68,11 @@ What M5.11 settled, beyond the wording:
   fundamental to the most specific, because "no batch is open" is a truer answer than "a scan is
   going" and only one is shown.
 - **One enabled button carries a note too, and it is the case the feature was asked for.** A
-  batch no AMF grades runs, is refused by QC-008 and writes nothing,
-  which is correct and reads as a dead button. Run says so before it is pressed. It is the plain
-  question - has any row been matched to an AMF at scan (2026-09-28; it asked whether any EDL had
-  been read while the grade was the EDL's CDL) - rather than a second implementation of QC-008,
-  which needs pre-flight and the disk.
+  batch no AMF grades runs and renders every clip ungraded (QC-009; a clip whose CSV gives no
+  `Input Color Space` is held, QC-046), which is easy to miss. Run says so before it is pressed.
+  It is the plain question - has any row been matched to an AMF at scan (2026-09-28; it asked
+  whether any EDL had been read while the grade was the EDL's CDL) - rather than a second
+  implementation of a rule. It named QC-008, retired 2026-10-07, until the review of 2026-11-11.
 - **A line may not exceed `toolbar_help.MAX_LINE` characters**, and a test holds every line of
   every tooltip in every state under it. Qt word-wraps a tooltip **only** when the text looks
   like rich text, so plain text is drawn on one line however long it is: the first draft had a
@@ -86,12 +86,12 @@ Frozen left: status dot, Shot Code (editable), Elem. **A new shot code on a deli
 Scrolling: Source file, Res, FPS, In (editable), Out (editable), Duration, Max Avail, Audio (icon: none / one / many), Version, Progress, Notes (editable, free text; kept in the batch and the QC log. The studio tracker has no Notes column, 2026-09-23).
 
 - **The In/Out display toggle in the batch bar has three states, not two: `Frames`, `Source TC`, `Record TC`.** It sets what the In and Out cells show as their primary value for the whole list, and it sets how a typed timecode is interpreted (source or record) when either TC state is selected.
-- **`Frames` is the default.** The frame number is what the model actually holds: frame math is integer throughout, In and Out *are* frame numbers, the QC rules quote them, the delivered EXR sequence is numbered by them, and the viewers step by them. Timecode is derived at the boundary and never stored. Opening on the derived value would show the editor a translation of the thing they are about to edit rather than the thing itself. The choice is remembered per batch, so an editor who works in source TC sets it once.
+- **`Frames` is the default.** The frame number is what the model actually holds: frame math is integer throughout, In and Out *are* frame numbers, the QC rules quote them, the delivered EXR sequence is numbered by them, and the viewers step by them. Timecode is derived at the boundary and never stored. Opening on the derived value would show the editor a translation of the thing they are about to edit rather than the thing itself. The choice is remembered per batch, so an editor who works in source TC sets it once (in the batch file, since the review of 2026-11-11, OQ-108).
 - Secondary line: whichever representation is not primary sits under it in smaller text, so nothing is ever hidden, only demoted. In `Frames` the secondary is source TC; in either TC state it is the source frame number. Row height accommodates two lines.
 - The editor reads frames and timecode at different moments, which is why frames is a first-class state of this control rather than only the secondary line: a frame number is what gets typed into the In/Out cells and what a VFX vendor quotes back, and a timecode is what the AD and the edit talk in. Section 5 accepts both as input whatever this is set to.
 - Turnover group headers are rows in the same view (QTreeView with a flat two-level model), collapsible, showing counts and aggregate status.
 - **The last line under each turnover is its stringout** (user, 2026-10-07): `Stringout` in the Shot column, the file's name under Source, its version, and the bar and percentage in Progress while it builds (frames encoded of the total, from `stringout.build`'s `progress`). Its ball: **green** once written, **red** when the build failed (QC-142) or an event had nothing to show and is black (QC-144), blue while building, none before it is built. An event cut from a stand-in (QC-143) stays green; hovering the ball names those events. Its right-click menu is Build Stringout alone. The search box hides it like any line that does not match.
-- Sorting is fixed to the metadata CSV's row order within a turnover. A search box filters rows by shot code substring.
+- Sorting is fixed to the metadata CSV's row order within a turnover. A search box filters rows by shot code substring, taken as typed: `.`, `-` and spaces are characters to match, not pattern syntax.
 
 ## 3. Row colors and status dot
 
@@ -99,17 +99,17 @@ Scrolling: Source file, Res, FPS, In (editable), Out (editable), Duration, Max A
 |---|---|---|
 | ok, not rendered | grey | none |
 | warning | amber | faint amber |
-| error (blocked) | red | faint red |
+| error (blocked), or a red warning (QC-089, renders) | red | faint red |
 | skipped by user | hollow | dimmed text |
 | rendering | accent, animated | none |
 | done | green | none |
 | failed render | red | faint red |
 
-Hovering the dot or the row shows a tooltip listing rule IDs and messages. Clicking the dot focuses the Issues dock on that row.
+Hovering the dot or the row shows a tooltip listing rule IDs and messages. Clicking the dot focuses the Issues dock on that row: the dock comes forward on the shot's first line, or on none when the shot has no results. The click selects the row as any click does.
 
 ## 4. Keyboard model
 
-- Arrow Up/Down: move between shot rows (skips group headers).
+- Arrow Up/Down: move between shot rows (skips group headers and stringout lines, keeps the column; stops at the first and last shot). A heading or a stringout line is reached with the mouse.
 - Tab / Shift+Tab: move between editable cells in the current row (Shot Code, In, Out, Notes), wrapping to next row's first editable cell.
 - Enter: commit edit and stay. Escape: revert cell.
 - Ctrl+K: toggle skip on current row (prompts for reason on first skip; Escape cancels).
@@ -137,11 +137,13 @@ Auto-detected in this order:
 3. `^\d+$` absolute source frame
 4. Anything else: cell shows inline red text "unrecognized" and reverts on Escape
 
+Timecode is shown wrapped at 24 hours, so a clip that runs past midnight shows `00:00:04:15` for a frame after its `23:59:55:00` start. **A typed timecode is read as the time nearest the value it replaces**, across midnight either way, so a cell's own timecode always reads back as the frame it shows and a Tab through it changes nothing (review, 2026-11-08: it used to commit a frame a day before the clip).
+
 After commit, Duration and Max Avail recompute, validation reruns for the row only, autosave fires.
 
 ## 6. Issues dock
 
-Table: row, rule ID, severity, message, "Fix" hint where applicable (e.g. "Rename shot code", "Locate media" opens a file picker and writes a path override into the batch). Double-click selects the row in the list.
+Table: row, rule ID, severity, message, "Fix" hint where applicable (e.g. "Rename shot code", "Locate media" opens a file picker and writes a path override into the batch). Double-click (or Enter) selects the row in the list, once: the dock listens to activation alone, since a double-click on the default styles is also an activation and listening to both acted twice (review, 2026-11-08).
 
 ## 6.1 Log tab
 
@@ -181,29 +183,119 @@ beside the two spreadsheets (asking for a delivery root first when there is none
 the default browser, not in a panel, so it is a file the editor can send on. Enabled with a batch
 that has rows, except during a scan; refused with the expiry modal once the build has expired.
 
-It is for Ben, the colourist, who knows basic editing and colour and is not a Resolve expert: what
-he needs to change, in plain words, with no rule IDs (`core/fixit.py`). Per turnover, a status
-("2 of 18 clips blocked", "Every clip blocked", "Nothing blocking"), then items grouped under
-**Fix in Resolve**, **Fix in the turnover folder** and **Worth a look**, those that stop delivery
-first. Each item is one rule's sentence (`fixit.ADVICE`) with every clip it applies to listed once
-under it, **each named by its shot** (`SECA0009 plate`), even when it is every clip of the
-turnover (user, 2026-10-07: "If it's every clip, list each clip in the fixit item"); a clip whose
-Shot or Shot Type did not read is named by what the CSV says (`SECA0009 HDRI`, or "no Shot in the
-metadata"). What is particular to a clip goes beside it (how far a cut misses its file, which side lacks handles). One item is not a rule:
-a shot with reference clips and no plate (the
-check that would have caught turnover134's mirror ball typed SECA0001). The editor's own findings
-(In/Out edits, the delivery root, a run) are not Ben's and are left out. Built from the results
+It is for Ben, who is the colorist and the editor both (user, 2026-11-30): he runs Resolve, makes
+every export, runs ProIngest, and finds and fixes every issue himself. He is not technical, the
+project's color settings are set up for him, and a long list of errors scares him off even when one
+cause is behind all of it. So the page is written to him, by the voice rules in `core/fixit.py`'s
+docstring: no "the editor" or "the tool" as somebody else, headings that say what looks wrong in his
+work in Resolve's words, no rule IDs. Per turnover, **the things to fix are counted before the clips
+they hold** ("One thing to fix. Every clip is waiting.", "3 things to fix. 2 of 5 clips are waiting.
+3 are ready."), then the things to fix as a numbered list, each tagged **In Resolve** or **In the
+turnover folder**, those that hold a clip first, then "When that is done, re-scan the turnover in
+ProIngest." **One cause is one thing to fix** (`Advice.by_cause`): fourteen clips set to one wrong
+camera are one item, two different wrong cameras are two. Each item lists every clip it applies to
+(user, 2026-10-07: "If it's every clip, list each clip in the fixit item"), **each named by its
+shot** (`SECA0009 plate`), and **more than four are folded under their count** ("14 clips. Show
+them", `fixit.FOLD_ABOVE`), the shared detail staying above the fold. A clip whose Shot or Shot Type
+did not read is named by what the CSV says. What is particular to a clip goes beside it. Everything
+that holds nothing and asks only for a look (short handles, a long plate, a lens grid to deliver by
+hand, part of a grade not applied) is under **Worth a look**, folded when there is something to fix
+and open when there is not. One item is not a rule: a shot with reference clips and no plate (the
+check that would have caught turnover134's mirror ball typed SECA0001). What is fixed inside
+ProIngest and not in Resolve (In/Out edits, the delivery root, a run) is left out. Built from the results
 the Issues dock shows; nothing re-runs. The page is self-contained, light or dark with the
 system, and loads nothing from the network.
+
+## 6.4 CSV View tab
+
+The fourth tab of the Details dock, named **CSV View** (user, 2026-11-11, option A of the
+mockups: "Please build option A"; "This new tab should be named CSV View"). **What arrived, for checking**: one line per clip that the turnover's metadata CSV
+lists or its EDL cuts. **Read by the scan itself** (review, 2026-11-11): `core/handover.py`
+runs `scan.scan_turnover` on the folder as it is (the batch's probe cache, so only a new or
+changed file is probed) and lays out its rows and findings, so the table is what a re-scan
+would deliver and cannot disagree with it. The clips that deliver nothing are lines too: no
+Shot Type, not on the timeline, one still name for two files, and a file the timeline cuts
+that the CSV leaves out. A generator or title is not a line.
+
+- **Six columns collapsed**: File Name, Shot, Shot Type, Timeline (the EDL events that cut it),
+  AMF and CLF. **Show all columns** adds every other column of the CSV beside them, in file
+  order, scrolling sideways; the button says how many. **File Name stays pinned** at the left
+  edge however far it is scrolled (user, 2026-11-11), with a separator where the rest slides
+  under it: a second view of the same rows and selection laid over the table, Qt's frozen
+  column pattern.
+- **A problem is obvious**: it reads in words, in the error (red) or warning (amber) color, bold,
+  with a dot, and its tooltip says what to do. `cp02, twice` (two clips would deliver one name,
+  with the next number to use), `colorChart, twice` (two files with one still's name, a
+  warning), `not in CSV` (a clip on the timeline the CSV leaves out, such as turnover161's
+  HDRIs), `missing` (no AMF, saying whether the folder has none at all, or a CLF the AMF names
+  and the folder lacks). Grey is nothing to do: `not on timeline`, `not needed`,
+  `none, CDL in the AMF`, `none, ungraded`.
+- **Every problem the scan holds a clip for has a cell**: File Name for a missing, doubled or
+  unreadable file (QC-012 to 015, 022), Shot Type for a bad or clashing name (QC-010, 011,
+  065, 072), Timeline for no cut or one it cannot pair (QC-066, 067), AMF for none or two
+  (QC-046, 075), CLF for one missing, changed or unreadable (QC-076). Each tooltip says what
+  is wrong, then what to do, short. The next free number comes from `qc.free_names`, as the
+  Fix-it report's and the scan's do.
+- **The turnover in view** is the selected heading's, else the first selected shot's, else the
+  batch's first. Read on a worker thread, only while the tab is the one shown, once per
+  turnover until that turnover is scanned again; the line above the table says which turnover
+  and how many rows. A folder with no EDL or CSV, or one that will not read, says so there.
+- **Only a scanned turnover is shown** (user, 2026-11-11): a turnover joins the batch when its
+  scan is complete, and before any has, the tab reads "Run a scan on a turnover." A turnover
+  being scanned again reads "Scanning <turnover>..." until the scan is in, then is read anew.
+- **Paged by turnover** (user, 2026-11-11): beside Refresh View, previous, a list of the
+  batch's turnovers in its order, and next; hidden when the batch has none, previous and next
+  greyed at the ends. The picker keeps no turnover of its own: picking one selects its heading
+  in the shot list, and selecting in the shot list moves the picker, so the two always agree.
+  The line beside it gives the counts, the turnover's name being in the picker.
+- **Changed since the scan** (user, 2026-11-11): when the folder's EDL or metadata CSV is no
+  longer the one the scan read (the digests the scan stored, `Turnover.edl_digest` and
+  `csv_digest`), an amber line under the top one says "The metadata CSV has changed since the
+  scan. Re-scan to deliver it.", with **Re-scan** beside it (the turnover in view, edits carried
+  over, as the Scan action does). The table shows the folder as it is now; the shot list still
+  delivers what was scanned until the re-scan. An AMF or CLF changed alone is not caught: the
+  scan keeps no digest of them. A batch from before digests (2026-09-23) is not compared.
+- **Refresh View** (user, 2026-11-11: "a prominent Update button", named "Refresh View"): the
+  tab's one filled accent button, first on the line above the table. It reads the turnover in
+  view from its folder again, so a CSV or AMF fixed on disk shows without a re-scan. Off when
+  no turnover is in view and while a read is going.
+- Read only, like the rest of the dock.
+
+## 6.5 Ask tab (macOS only)
+
+The fifth tab of the Details dock, present only on a Mac with Apple Silicon, macOS 14 or later,
+and Ask's model installed (`ASSISTANT_PLAN.md`, OQ-111). Elsewhere there is no tab, no menu
+entry and no Settings section, and nothing says Ask is missing.
+
+- **The conversation**: Ben's questions, Ask's answers as they arrive, a line under them saying
+  "Thinking..." (or that the model is starting), a box to type in, **Ask** and **New conversation**.
+- **Cards**: a suggestion Ask makes is a card with what it will do, the value now and after where
+  there is one, a note when there is one (a CSV edit says Resolve's next export undoes it), and
+  **Do it** and **No**. Do it goes through the window's own code, so it waits while a scan or
+  run holds the batch (the card stays, and the line says so). A file change re-scans its
+  turnover, and the card then says what the re-scan found. Whatever Ben answered is told to Ask
+  with his next question.
+- **Ask about this**: on a shot's right-click menu and on a line of the Issues dock.
+- **After a failed run** Ask speaks first: the tab comes forward with an answer already started
+  (plan 6.4). A run Ben stopped, or one with nothing failed, changes nothing.
+- **Settings, Ask** (on a Mac that could run Ask): the model, **Install Model...** and **Remove
+  Model**, which act at once; minutes before an unused model is stopped; and thinking on or off.
+- **First launch**: when the pkg left a model file, a strip on the status bar says "Setting up
+  Ask: 8.2 of 20.4 GB" with Cancel while it copies; the app works meanwhile.
 
 ## 7. Run and progress
 
 - Run opens no dialog if the delivery root is set; otherwise it prompts once.
+- **A new batch that was never saved is saved first** (review, 2026-11-11, OQ-109): Run and Export on an `untitled` batch with no file open the Save dialog, since the reports are named after the batch; Cancel there stops the Run or Export.
 - Each row shows a slim progress bar in the Progress column with job count (e.g. 3/5). The stringout line under each turnover shows its own, in percent, while the stringout builds (section 2), and its Notes cell says the time left ("About 2m 10s left"; "Estimating time left" before the first event is encoded). The estimate is made at each event from the build's average rate so far, and counts down each second between events (user, 2026-10-07).
 - Status bar shows overall percent, jobs running, throughput (frames/s), and ETA.
 - Stop finishes in-flight frames, discards `.part` outputs, and leaves rows in their previous state.
+  **Stop while the run is still planning** puts every row back as it was before the plan, Re-run marks and delivered records included, and rewrites the batch file (review, 2026-11-11, OQ-107).
+- **Stop also reaches the stringouts** (review, 2026-11-08, OQ-97): live while a run builds its turnovers' stringouts and during a heading's Build Stringout. The build in hand stops at its next frame or segment and writes nothing, the ones after it are skipped, and the QC log and the tracker are still written; the status bar says "Stopping the stringout; the QC log and the tracker are still written...". Writing the two spreadsheets is not a step Stop reaches. Closing the window during the stringouts stops them and closes once the reports are written.
+- **A crash during a run is recovered from the disk** (review, 2026-11-08, OQ-96): the batch file is written before the first job starts with what is about to render marked rendering, and reopening it, or the next Run, takes every file that landed under its final name as done. The next Run finishes the rest at the same version.
+- **Opening a batch reads the disk off the UI thread** (review, 2026-11-08): the run strip and the status bar say "Opening <file>: checking what is on disk" while every deliverable, turnover folder and root is checked, and the window is locked as during a scan. A drop of folders is checked the same way.
 - On completion a non-modal banner above the list reads "Batch complete: 27 done, 1 failed, 2 skipped. Exports written to ...". Click opens the folder.
-- **Nothing stops a run but the delivery root** (user, 2026-10-07). A shot with an error is held back and every other shot renders. A delivery root that is not writable or has too little space (QC-062, QC-063) opens a popup, "The run cannot start", and nothing is rendered. From 2026-09-23 (D8) to 2026-10-07 any must-fix anywhere stopped the run.
+- **Nothing stops a run but the delivery root** (user, 2026-10-07). A shot with an error is held back and every other shot renders. A delivery root that is not writable (QC-062) opens a popup, "The run cannot start", and nothing is rendered. From 2026-09-23 (D8) to 2026-10-07 any must-fix anywhere stopped the run. Too little free space (QC-063) stopped a run too until 2026-11-11, when the user retired the check.
 
 **Two things about a stopped run that this list said too simply** (M5.5, 2026-09-12). The
 records of a stopped run **are** applied to the rows, because a job that finished before Stop
@@ -269,8 +361,8 @@ delivered EXRs** (user, 2026-10-07; no switch): the HD sequences and the stills'
 graded** (a still's EXR gets its clip's looks; a plate's has them already), with an HDRI's pre-render the one exception (PRD FR-9).
 
 The burn-ins copy Ben's frame, `burn-ins.png`, measured at 1920x1080: Open Sans 42 px, white, no
-shadow (bundled in `proingest/resources/fonts`). **Each sits on a black rectangle at 30% opacity,
-8 px past the text on every side** (user, 2026-10-05; `ffmpeg.BURN_IN_BOX`, `BURN_IN_PADDING`),
+shadow (bundled in `proingest/resources/fonts`). **Each sits on a black rectangle at 40% opacity,
+8 px past the text on every side** (user, 2026-10-05, darkened from 30% on 2026-11-30; `ffmpeg.BURN_IN_BOX`, `BURN_IN_PADDING`),
 the insets' labels too. The rectangle is as tall as the font's line, not the text's glyphs
 (drawtext `y_align=font`), so the three along the bottom match; that puts the text about 12 px
 lower inside it than the measured y.
@@ -282,9 +374,9 @@ lower inside it than the measured y.
 - **Bottom right**: `SHOT_elem` (`MELT0001_pl01`), then **` Take NN` when the CSV's `Take` is above 1**
   (`SECA0009_pl01_Take_02`; user, 2026-10-07; underscores, never a space, user 2026-10-13). Take 1 or a blank Take shows no take (`naming.take_label`).
 
-**Picture in picture on a plate** (`stringout.INSET_CORNERS`) (user, 2026-09-29): over each `pl` event, the shot's **cp top left** and **wit top right**, each 480x270 flush in its corner (Resolve's zoom 0.25 at X -720/+720, Y 405). The first cp and the first wit of the shot in EDL order, from their **delivered HD references**, each playing from its own cut In at the plate's first frame, and **gone** when it runs out or at the plate's Out, whichever is first. No cp or wit, or none delivered: no inset in that corner. The top centre name sits between them (x 499 to 1411 on turnover097). Each inset carries its own element (`cp01`, `wit01`) burned in bottom left inside it, Open Sans 32 px against the frame's 42 (user, 2026-09-29), and it goes when the inset does.
+**Picture in picture on a plate** (`stringout.INSET_CORNERS`) (user, 2026-09-29): over each `pl` event, the shot's **cp top left** and **wit top right**, each 480x270 flush in its corner (Resolve's zoom 0.25 at X -720/+720, Y 405), with a 2 px gray border drawn inside its edge (user, 2026-11-30; `ffmpeg.INSET_BORDER`). The first cp and the first wit of the shot in EDL order, from their **delivered HD references**, each playing from its own cut In at the plate's first frame, and **gone** when it runs out or at the plate's Out, whichever is first. No cp or wit, or none delivered: no inset in that corner. The top centre name sits between them (x 499 to 1411 on turnover097). Each inset carries its own element (`cp01`, `wit01`) burned in bottom left inside it, Open Sans 32 px against the frame's 42 (user, 2026-09-29), and it goes when the inset does.
 
-**A reference clip plays** (user, 2026-10-07): a chart, ball or size ref is a video on the timeline, so its event plays its cut at full speed, graded, from the source; it is still delivered as one EXR frame. **Any held frame plays for one second** (user, 2026-09-29): a frame hold (`M2` at 0) or any one frame cut, held for 24 frames whatever the EDL gives it (**except an HDRI, which keeps the EDL's length** and plays its pre-render, user 2026-10-07), so the stringout runs longer than the EDL by that much. Taken from the source, such a frame is **coloured through its AMF** (input transform, CLF nodes, output transform) as Resolve shows it; a still's delivered EXR stays ungraded. An event with no known source is black for the same second.
+**A reference clip plays** (user, 2026-10-07): a chart, ball or size ref is a video on the timeline, so its event plays its cut at full speed, graded, from the source; it is still delivered as one EXR frame. **Any held frame plays for one second** (user, 2026-09-29): a frame hold (`M2` at 0) or any one frame cut, held for 24 frames whatever the EDL gives it (**except an HDRI, which keeps the EDL's length** and plays its pre-render, user 2026-10-07), so the stringout runs longer than the EDL by that much. Taken from the source, such a frame is **colored through its AMF** (input transform, CLF nodes, output transform) as Resolve shows it; a still's delivered EXR stays ungraded. An event with no known source is black for the same second.
 
 **A style frame** (user, 2026-10-07; QC-085): a pre-graded PNG or JPG, `Shot Type` `styleFrame`, cut before its shot's plate. It is held **as it is**, ungraded, **for the EDL's length**, never delivered. Bottom right reads `SECA0009_styleFrame` (underscores, never a space, user 2026-10-13), and there is **no `Frame:` counter**, since it has no delivered frame to count. Its file missing is black for the event's length (QC-144).
 
@@ -304,10 +396,13 @@ Built in M5.7.2. What that settled, beyond the layout:
 - **Settings opens with no batch**, because it is where the thresholds a *new* batch starts from are set. It is the one toolbar action that does not wait for one.
 - **The thresholds live in two places on purpose.** The app settings hold the defaults and a batch takes its own copy the moment it is created, for the reason section 13 gives for the two roots: what a delivery was checked against is a record of that work, so changing the defaults next month must not silently re-judge a batch that shipped last week. Apply writes both when a batch is open.
 - **A value that will not parse changes nothing**, rather than being corrected to something plausible. Same rule as section 5's In and Out: a resolution typed as `3840` is somebody part way through typing.
+- **Values that parse but cannot be meant are refused under their field** (review, 2026-11-11): a resolution with a 0 in it, and a Shortest shot longer than the Longest shot (both are kept as they were). Apply keeps the values in use, as for the show pattern.
+- **The show prefix pattern is checked as it is typed** (review, 2026-11-08). It must compile on its own and inside every name pattern `core/naming.py` builds around it, so `[A-Z`, `SEC(A` or one that names a `(?P<show>...)` group of its own are refused: the reason shows in red under the field, and Apply keeps the pattern in use. One already in the settings file that fails the same check (a hand edit) is read as the default, so a bad pattern can never reach the scan, the planner or the exports.
 - **A section with nothing behind it yet is listed and disabled**, and its page says what it is waiting on. Same rule as the toolbar in section 1. **Every section is live as of M5.12**; the rule stays because it is how the page was built and how the next section will arrive.
 - **Advanced went live in M5.8.3**: the log level, the ffmpeg override, and a read-only line naming the log file. Both editable values are process wide rather than per batch, both take effect the moment they are applied, and both reach a render's worker processes when the next run starts them - a worker is told at its initialiser (`core/render.execute`), so a change made mid-run applies from the run after. The ffmpeg override takes the folder or the binary, and **a path that is not there is an error rather than a fallback**: an override quietly ignored is a render done with the wrong build of ffmpeg.
 - **Output went live in M5.12**, last, because both its values are applied inside a render's worker processes and had to be able to get there first. They travel on the channel Advanced built, at the worker's initialiser, so a change reaches the next run rather than one already going. Reference quality is the x264 rate factor, bounded 0 to 51 by what the encoder accepts; the preset stays at `slow` and is not editable. EXR compression level is the DWAA level. **Both are pinned by the spec** (`COLOR_AND_FORMAT.md` section 3: CRF 18, DWAA 45) and the page opens on those values, read from `core/ffmpeg.py` and `core/exr.py` rather than typed in a second time: moving either is a decision about a delivery rather than a preference, and each field's help says what the spec is so the person moving it knows what they are leaving.
-- **The Colour section carries no source encoding value and no mode** (2026-09-12): the encoding is a per clip fact. **Since 2026-09-28 it is three read-only lines**: the ACES config (`core/color.BUILTIN_CONFIG`), **Colour**, reading `each clip's AMF and its CLFs, applied in ACES2065-1`, and **Output transform**, reading `each clip's AMF`. The working space and the input transform table it used to show are gone with the CDL, because the AMF names what each clip is and what was done to it, and the config resolves every ID in it. Read only because the config is pinned by spec (OQ-29) and there is no colour setting to make. The EDL is not chosen here either: it is the one in the turnover folder, read at every scan (OQ-74), and the turnover records which file it read (`Turnover.color_session_edl`).
+- **Metadata CSV went live 2026-12-03 (OQ-120)**: one field, the plate metadata CSV's columns, one per line in file order (a `list` field, a plain text box). It opens on the default list (`platecsv.DEFAULT_COLUMNS`) and keeps the default as empty, so a later default reaches the user. Names match in any case; blank lines and repeats are dropped. A change reaches the next run.
+- **The Color section carries no source encoding value and no mode** (2026-09-12): the encoding is a per clip fact. **Since 2026-09-28 it is three read-only lines**: the ACES config (`core/color.BUILTIN_CONFIG`), **Color**, reading `each clip's AMF and its CLFs, applied in ACES2065-1`, and **Output transform**, reading `each clip's AMF`. The working space and the input transform table it used to show are gone with the CDL, because the AMF names what each clip is and what was done to it, and the config resolves every ID in it. Read only because the config is pinned by spec (OQ-29) and there is no color setting to make. The EDL is not chosen here either: it is the one in the turnover folder, read at every scan (OQ-74), and the turnover records which file it read (`Turnover.color_session_edl`).
 
 ## 10. Empty and first-run states
 
@@ -404,13 +499,13 @@ it is hidden rather than shown empty.
 | Frame rate | the project rate, 24, asserted rather than read and labelled "Timeline rate"; the rate the file is conformed to when it differs; the rate stated by the media; and an explicit disagreement note when they differ. QC-026 is the rule |
 | Range | record In/Out, source In/Out in frames and timecode, turnover snapshot In/Out, current In/Out, duration, max available out, and whether the editor has moved it off the snapshot (QC-035) |
 | Audio | path, sample rate, channels, bit depth, duration in samples and in frames, and the sync difference against the video range (QC-043) |
-| Colour | the source encoding and which carrier named it. **Since 2026-09-28** the encoding is the config colour space the clip's AMF input transform resolved to, the carrier is `AMF`, and three more lines follow: **AMF** (its file name), **Looks** (in the order applied, config looks by name and CLFs by file name, or `none`) and **Viewed on** (the AMF's view and display, which the references are rendered for) |
+| Color | the source encoding and which carrier named it. **Since 2026-09-28** the encoding is the config color space the clip's AMF input transform resolved to, the carrier is `AMF`, and three more lines follow: **AMF** (its file name), **Looks** (in the order applied, config looks by name and CLFs by file name, or `none`) and **Viewed on** (the AMF's view and display, which the references are rendered for) |
 | Turnover | number, date, shooter, folder, EDL, metadata CSV, timeline start. Shown alone when a turnover group header is the selection |
 | QC | count by severity with the rule IDs, each clicking through to that row in the Issues dock. **Built across the whole selection rather than merged field by field**, unlike every other section: two rows with different problems agree on nothing, so a merge would reduce this to "mixed", which is the one answer that helps nobody |
 
 There is **no Side files section** since 2026-09-22: HDRI and camData carry no `Shot Type`, so
 the tool reads neither and the pane has nothing to show for them. An HDRI row with `Shot Type`
-`HDRI` delivers its EXR byte for byte and carries QC-080 (user, 2026-10-07).
+`HDRI` delivers its pre-render as an mp4, never its EXR, which Ben delivers by hand (user, 2026-10-30), and carries QC-080.
 
 ### 12.3 Empty and edge states
 
@@ -464,21 +559,21 @@ OQ-25.
 ## 14. Viewers: dropped
 
 **There are no image viewers in the tool** (PRD FR-16, decided 2026-09-11). This section
-specified three, In / Center / Out, steppable, with stepping trimming the row, and four colour
+specified three, In / Center / Out, steppable, with stepping trimming the row, and four color
 controls beside them. All of it is removed and a frame viewer is a v02 item again.
 
 The section number is kept rather than renumbered, because the other sections are referenced by
 number from the PRD, from `QC_RULES.md` and from `PROGRESS.md`.
 
 **Why it went:** the viewers existed so an editor could judge a cut point and act on it. That
-judgement now happens in the colour session, with the AD present, a real viewer and a calibrated
+judgement now happens in the color session, with the AD present, a real viewer and a calibrated
 monitor. What is left in this tool is the occasional one-off trim of an already approved edit
 (PRD FR-5), and that is done by typing a number, which the In/Out cells have always supported in
 four formats (section 5).
 
 ## 15. Scan, re-scan and a moved turnover (2026-09-23)
 
-**Ingest Colour Session is gone** (review 2026-09-23, chunk E). The cut is read at scan from the
+**Ingest Color Session is gone** (review 2026-09-23, chunk E). The cut is read at scan from the
 EDL in the turnover folder and, since 2026-09-28, the grade from each event's AMF and its CLFs
 beside it. A correction reaches the batch the way D8 says: the editor drops the fixed EDL, CSV,
 AMF, CLF or clip into the folder and re-scans.

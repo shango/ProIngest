@@ -11,7 +11,7 @@ are the planner's, which is where a version is decided.
 
 Rules are scoped by what the row actually is. An aux still and a BTS frame are single
 frames with no timeline range, so the duration, handle and timecode rules skip them:
-firing QC-033 on every colour chart in a turnover would bury the warnings that matter.
+firing QC-033 on every color chart in a turnover would bury the warnings that matter.
 `is_picture_row` is the one place that decision is made.
 """
 
@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
-from dataclasses import dataclass, fields
+from collections.abc import Iterable
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -55,10 +55,6 @@ AUDIO_BIT_DEPTH = 16
 EXR_SUFFIX = ".exr"
 WAV_SUFFIX = ".wav"
 
-PICTURE_DELIVERABLES_PER_ROW = 4
-"""Raw and reference at both resolutions. `planner.PICTURE_DELIVERABLES`, for QC-063."""
-
-
 RETIRED_RULE_SETTINGS = frozenset({"allow_non_4k"})
 """Keys an older batch may carry that no longer do anything, read and ignored. Allow other
 resolutions went on 2026-10-07, when QC-023 became a warning that never blocks."""
@@ -75,6 +71,7 @@ class RuleSettings:
 
     min_duration_frames: int = 120
     max_duration_frames: int = 240
+    max_exr_frames: int = 250
     expected_handle_frames: int = 8
     target_resolution: tuple[int, int] = (3840, 2160)
     sync_tolerance_frames: int = SYNC_TOLERANCE_FRAMES
@@ -83,6 +80,7 @@ class RuleSettings:
         return {
             "min_duration_frames": self.min_duration_frames,
             "max_duration_frames": self.max_duration_frames,
+            "max_exr_frames": self.max_exr_frames,
             "expected_handle_frames": self.expected_handle_frames,
             "target_resolution": list(self.target_resolution),
             "sync_tolerance_frames": self.sync_tolerance_frames,
@@ -103,6 +101,7 @@ class RuleSettings:
         return cls(
             min_duration_frames=int(data.get("min_duration_frames", cls.min_duration_frames)),
             max_duration_frames=int(data.get("max_duration_frames", cls.max_duration_frames)),
+            max_exr_frames=int(data.get("max_exr_frames", cls.max_exr_frames)),
             expected_handle_frames=int(data.get("expected_handle_frames", cls.expected_handle_frames)),
             target_resolution=(
                 (int(resolution[0]), int(resolution[1])) if resolution is not None else cls.target_resolution
@@ -142,6 +141,7 @@ OWNED_ROW_RULES = frozenset(
         "QC-046",
         "QC-047",
         "QC-055",
+        "QC-089",
     }
 )
 """Row rule IDs this module produces, cleared before it produces them again.
@@ -312,7 +312,7 @@ def check_color_tags(row: ShotRow) -> list[QCResult]:
         return []
     decoded = f"{ffmpeg.input_matrix(media.color_space)}, {ffmpeg.input_range(media.color_range)} range"
     if not media.color_space:
-        said = "states no colour matrix, so it is decoded as BT.709 (provisional)"
+        said = "states no color matrix, so it is decoded as BT.709 (provisional)"
     else:
         said = f"states the {media.color_space} matrix, so it is decoded with that"
     return [QCResult("QC-018", "info", "row", f"{media.path.name} {said}: {decoded}")]
@@ -343,7 +343,7 @@ def check_source_resolution(row: ShotRow, settings: RuleSettings) -> list[QCResu
 
     A source of another size is resampled to fit and letterboxed rather than stretched
     (F9). A warning in the report and never a block (user, 2026-10-07: nothing but missing
-    media or colour holds a shot), so the setting that allowed it has nothing left to do.
+    media or color holds a shot), so the setting that allowed it has nothing left to do.
     """
     if row.media is None or not is_picture_row(row):
         return []
@@ -479,6 +479,26 @@ def check_duration(row: ShotRow, settings: RuleSettings) -> list[QCResult]:
     return []
 
 
+def check_exr_length(row: ShotRow, settings: RuleSettings) -> list[QCResult]:
+    """QC-089: an EXR sequence longer than the limit, red on the row and rendered as cut.
+
+    Every Shot Type that delivers a sequence, where QC-034 asks only of a plate. A still, an
+    HDRI, a freeze, an Avid reference, a measurement and a recon deliver no sequence, and
+    `run_row_rules` keeps the last three from here.
+    """
+    if row.current is None or not is_picture_row(row) or row.current.duration <= settings.max_exr_frames:
+        return []
+    return [
+        QCResult(
+            "QC-089",
+            "error",
+            "row",
+            f"EXR shot was {row.current.duration} frames on the timeline, above the "
+            f"{settings.max_exr_frames} frame limit",
+        )
+    ]
+
+
 def check_edits(row: ShotRow) -> list[QCResult]:
     """QC-035 and QC-036: what the editor changed, recorded rather than judged.
 
@@ -509,7 +529,7 @@ def check_edits(row: ShotRow) -> list[QCResult]:
 
 
 def check_approved(row: ShotRow) -> list[QCResult]:
-    """QC-045: the row will be delivered at an In/Out the colour session did not approve.
+    """QC-045: the row will be delivered at an In/Out the color session did not approve.
 
     A warning where QC-035 is info, and the difference is what the comparison is
     against. QC-035 compares with the turnover snapshot, which records what the editor
@@ -530,7 +550,7 @@ def check_approved(row: ShotRow) -> list[QCResult]:
             "QC-045",
             "warning",
             "row",
-            f"delivered at {current.in_frame}-{current.out_frame}, but the colour session "
+            f"delivered at {current.in_frame}-{current.out_frame}, but the color session "
             f"approved {approved.in_frame}-{approved.out_frame}",
         )
     ]
@@ -666,7 +686,7 @@ def check_source_rate(row: ShotRow, project_rate: FrameRate) -> list[QCResult]:
 def check_aux_still(row: ShotRow) -> list[QCResult]:
     """QC-055: an aux still that is really a clip.
 
-    `planner._aux_plan` delivers the In frame and nothing else, so a colour chart cut as a
+    `planner._aux_plan` delivers the In frame and nothing else, so a color chart cut as a
     hundred frames loses ninety-nine of them silently without this. **Judged on the cut,
     not the file** (2026-09-23): every real still is one timeline frame inside a longer
     file, and the EDL choosing that one frame is the case working, not a finding. It
@@ -688,8 +708,10 @@ def check_aux_still(row: ShotRow) -> list[QCResult]:
     ]
 
 
-_NO_AMF_CAUSES = frozenset({"QC-012", "QC-075"})
-"""The errors that already say why a row has no AMF, so QC-046 does not say it again."""
+_NO_AMF_CAUSES = frozenset({"QC-012", "QC-066", "QC-067", "QC-075"})
+"""The errors that already say why a row has no AMF, so QC-046 does not say it again. An AMF
+is matched by the clip's timeline event, so a clip no event cuts (QC-066) or none can be told
+apart (QC-067) has none (review, 2026-11-11: Fix-it blamed a missing AMF that was there)."""
 
 
 def check_source_encoding(row: ShotRow) -> list[QCResult]:
@@ -698,9 +720,9 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
     **An error on every row the tool transforms**, which is every plate as well as the
     aux still: the input transform is what gets the clip into ACES, so a missing one
     renders nothing. Info on a row that delivers nothing. Since 2026-09-28 the only
-    carrier is the AMF (`scan._Grades`), whose own problems are QC-075.
+    carrier is the AMF (`scan.Grades`), whose own problems are QC-075.
 
-    **Silent with no AMF when QC-075 or QC-012 already says why** (user, 2026-10-06: "Too
+    **Silent with no AMF when QC-075, QC-012, QC-066 or QC-067 already says why** (user, 2026-10-06: "Too
     much noise"): no AMF matched, or no file to match, is one cause and one error, and
     that error holds the row back on its own.
     """
@@ -711,9 +733,9 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
     if row.source_encoding is not None:
         try:
             color.resolve_encoding(row.source_encoding)
-            return []
         except color.ColorError as exc:
             return [QCResult("QC-047", "error" if blocking else "warning", "row", f"source encoding {exc}")]
+        return _rec709_still(row)
     if grade is not None and grade.input_transform:
         return [
             QCResult(
@@ -727,20 +749,75 @@ def check_source_encoding(row: ShotRow) -> list[QCResult]:
         f"{grade.amf.name} names no input transform"
         if grade is not None
         else "no AMF grades the clip and the CSV gives no Input Color Space, so nothing says what "
-        "colour it is in"
+        "color it is in"
     )
     return [QCResult("QC-046", "error" if blocking else "info", "row", said)]
 
 
+def _rec709_still(row: ShotRow) -> list[QCResult]:
+    """QC-047 on an aux still whose only color is a CSV Rec.709 name (review, 2026-11-25).
+
+    A plate keeps its code values and the name decides nothing but the label, but a still
+    is converted to ACEScg, and Resolve's names do not say which curve that is: `Rec.709
+    (Scene)` is the camera curve, not a display render. A mis-converted chart is the worst
+    failure the tool has, so it is held until the encoding is confirmed (OQ-110).
+    """
+    if not (
+        delivers_aux_still(row)
+        and row.source_encoding_origin == "CSV"
+        and color.view_undone(row.source_encoding or "") is not None
+    ):
+        return []
+    written = row.csv_input_color_space or row.source_encoding
+    return [
+        QCResult(
+            "QC-047",
+            "error",
+            "row",
+            f"the CSV's Input Color Space {written!r} is a Rec.709 name, and which curve it is "
+            "decides every value of an aux still converted to ACEScg; the tool does not guess it",
+        )
+    ]
+
+
 def identity_key(row: ShotRow) -> str | None:
-    """What a row's deliverables are named from: shot code, type and index (D6).
+    """What a row's deliverables are named from: shot code, type, index and, for a witness
+    cam, the plate it covers (D6). `pl01_wit01` and `pl02_wit01` on one shot are two names
+    (NAMING_SPEC), so the plate is in the key (review, 2026-11-08).
 
     None for a row that delivers nothing, which cannot collide with anything. A skipped
-    row is one, so skipping the second of two is a way to resolve a duplicate.
+    row is one, so skipping the second of two is a way to resolve a duplicate. So is a
+    style frame, never delivered (QC-085), and an HDRI with no pre-render, since only the
+    pre-render is delivered (QC-080).
     """
     if row.skipped or row.identity is None or row.shot_code is None:
         return None
-    return f"{row.shot_code} {row.identity.kind}{row.identity.index}"
+    if row.identity.is_style_frame or is_style_frame(row):
+        return None
+    if row.identity.is_hdri and row.hdri_render is None:
+        return None
+    return f"{row.shot_code} {row.identity.elem}"
+
+
+def free_names(row: ShotRow, rows: Iterable[ShotRow], count: int = 1) -> list[str]:
+    """The next `count` unused numbers for a row's shot, kind and plate, as elements
+    (`cp03`, `pl01_wit02`): above the highest in use, so following the advice never makes
+    a new clash. The one rule the scan (QC-072), the Fix-it report (QC-011) and the CSV
+    View tab suggest from, so the three never name different numbers (review, 2026-11-11)."""
+    identity = row.identity
+    if identity is None:
+        return []
+    shot = (row.shot_code or identity.shot_code or "").casefold()
+    used = [
+        int(other.identity.index)
+        for other in rows
+        if other.identity is not None
+        and other.identity.index.isdigit()
+        and (other.shot_code or other.identity.shot_code or "").casefold() == shot
+        and (other.identity.kind, other.identity.plate) == (identity.kind, identity.plate)
+    ]
+    first = max(used, default=1) + 1
+    return [replace(identity, index=f"{number:02d}").elem for number in range(first, first + count)]
 
 
 def check_duplicate_name(row: ShotRow, counts: dict[str, int]) -> list[QCResult]:
@@ -770,8 +847,9 @@ def check_duplicate_name(row: ShotRow, counts: dict[str, int]) -> list[QCResult]
 
 
 def is_hdri(row: ShotRow) -> bool:
-    """An HDRI or LDRI row (QC-080): its file is copied as it is and no row rule runs on it
-    (user, 2026-10-07). Its source fps or range said as errors was noise (2026-09-29)."""
+    """An HDRI or LDRI row (QC-080): no row rule runs on it (user, 2026-10-07), and only its
+    pre-render is delivered, as an mp4 (user, 2026-10-30). Its source fps or range said as
+    errors was noise (2026-09-29)."""
     return any(result.rule_id == "QC-080" for result in row.qc)
 
 
@@ -829,13 +907,19 @@ def run_row_rules(
     settings: RuleSettings = DEFAULT_SETTINGS,
     name_counts: dict[str, int] | None = None,
 ) -> list[QCResult]:
-    """Every row rule that is a pure function of the model, in rule ID order."""
+    """Every row rule that is a pure function of the model, in rule ID order.
+
+    QC-011 runs on every row, an HDRI's and an Avid reference's too: they deliver files, so two
+    of them with one name would overwrite each other, and `apply_duplicate_rule` judges
+    every row the same way after an edit (review, 2026-11-08). `identity_key` is what leaves
+    out a row that delivers nothing.
+    """
+    duplicates = check_duplicate_name(row, name_counts or {})
     if is_hdri(row):
-        return check_prerender_color(row)
+        return [*duplicates, *check_prerender_color(row)]
     if is_stringout_only(row):
-        return []
-    results: list[QCResult] = []
-    results.extend(check_duplicate_name(row, name_counts or {}))
+        return duplicates
+    results: list[QCResult] = list(duplicates)
     results.extend(check_source_encoding(row))
     results.extend(check_clf(row))
     results.extend(check_color_tags(row))
@@ -850,6 +934,7 @@ def run_row_rules(
     results.extend(check_range(row))
     if not row.freeze:
         results.extend(check_duration(row, settings))
+        results.extend(check_exr_length(row, settings))
     results.extend(check_edits(row))
     results.extend(check_approved(row))
     if not row.freeze:
@@ -910,7 +995,7 @@ OWNED_PREFLIGHT_RULES = frozenset(
         "QC-022",
         "QC-048",
         "QC-062",
-        "QC-063",
+        "QC-063",  # retired 2026-11-11, listed so one saved in an older batch is cleared
     }
 )
 """Rule IDs `preflight` produces, cleared before a re-run.
@@ -930,19 +1015,21 @@ def check_clf(row: ShotRow) -> list[QCResult]:
     **No CLF, no AMF or no CDL is an ungraded clip, never a block** (user, 2026-10-07: "If
     there is no CLF, AMF or CDL, assume ungraded"). With no AMF the input transform is the
     CSV's `Input Color Space`; with neither, QC-046 holds the shot, because then nothing
-    says what colour it is in. Silent on a still, which is delivered ungraded by design.
+    says what color it is in. Silent on a still, which is delivered ungraded by design.
     """
     if not is_picture_row(row) or clf.has_grade(row) or clf.resolved_encoding(row) is None:
         return []
     if row.grade is None:
-        why = f"no AMF grades it, so it is read as {row.source_encoding}, the CSV's Input Color Space"
+        written = row.csv_input_color_space
+        said = f"{written!r}, " if written and written != row.source_encoding else ""
+        why = f"no AMF grades it, so the CSV's Input Color Space {said}is read as {row.source_encoding}"
     else:
         why = f"{row.grade.amf.name} carries no CLF and no CDL"
     return [QCResult("QC-009", "info", "row", f"{UNGRADED}: {why}")]
 
 
 def check_color_chain(row: ShotRow) -> list[QCResult]:
-    """QC-048: which colour chain this row is about to be rendered through.
+    """QC-048: which color chain this row is about to be rendered through.
 
     **Not a check and deliberately not one** (OQ-46). It says what the tool did, so a
     delivery that turns out to have been graded wrong is identifiable afterwards rather
@@ -953,7 +1040,8 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
     is about to happen, not about the batch as it was scanned.
     """
     encoding = clf.resolved_encoding(row)
-    if delivers_aux_still(row):
+    still = delivers_aux_still(row)
+    if still and not clf.has_grade(row):
         chain = (
             f"{encoding} to {color.PLATE_SPACE}, never graded"
             if encoding
@@ -962,23 +1050,40 @@ def check_color_chain(row: ShotRow) -> list[QCResult]:
         return [QCResult("QC-048", "info", "row", f"aux still rendered through {chain}")]
     if encoding is None:
         return [QCResult("QC-048", "info", "row", "no source encoding: nothing to render through")]
-    looks = row.grade.looks if row.grade is not None else ()
-    if not looks:
+    shot = clf.shot_color(row)
+    rendered = "aux still rendered" if still else "rendered"
+    lift = f", then gamma {color.LIFTED_GAMMA}" if shot.lifted() else ""
+    on_source = ", ".join(look.label for look in shot.looks if look.on_source)
+    first = f"{on_source} on its code values, then " if on_source else ""
+    if shot.passes_through():
+        kept = f"{on_source} on its code values" if on_source else "no transform"
         return [
             QCResult(
                 "QC-048",
                 "info",
                 "row",
-                f"no look: rendered through the input transform alone, {encoding} to {color.PLATE_SPACE}",
+                f"{kept}: the source is already {shot.display} through {shot.view}, which it "
+                "goes out in, so the plate keeps the source's code values",
             )
         ]
-    names = ", ".join(look.label for look in looks)
+    names = ", ".join(look.label for look in shot.looks if not look.on_source)
+    if not names:
+        return [
+            QCResult(
+                "QC-048",
+                "info",
+                "row",
+                f"no look: {rendered} through {first}the input transform alone, {encoding} to "
+                f"{color.PLATE_SPACE}, then {shot.display}{lift}",
+            )
+        ]
     return [
         QCResult(
             "QC-048",
             "info",
             "row",
-            f"rendered through {encoding} to {color.ACES}, then {names}, then {color.PLATE_SPACE}",
+            f"{rendered} through {first}{encoding} to {color.ACES}, then {names}, then {color.PLATE_SPACE}, "
+            f"then {shot.display}{lift}",
         )
     ]
 
@@ -1019,62 +1124,29 @@ def _nearest_existing(path: Path) -> Path | None:
     return None
 
 
-def estimate_output_bytes(batch: Batch) -> int:
-    """A rough total for what a run will write, for QC-063 only.
+RUN_STOPPING_RULES = frozenset({"QC-062"})
+"""The batch scope rule whose error stops a run: a delivery root that cannot be written.
+QC-063, too little free space, was the other until the user retired it (2026-11-11: "we
+don't need to qc this").
 
-    Each row is charged its source's own bytes per frame once per picture deliverable,
-    which over-counts the two HD outputs and the compressed references and under-counts
-    nothing. A free space warning wants to be pessimistic.
-    """
-    total = 0
-    for row in batch.rows:
-        if row.media is None or not row.media.frame_count:
-            continue
-        per_frame = row.media.size / row.media.frame_count
-        duration = row.current.duration if row.current else row.media.frame_count
-        total += round(per_frame * duration) * PICTURE_DELIVERABLES_PER_ROW
-    return total
-
-
-def check_free_space(batch: Batch) -> list[QCResult]:
-    """QC-063: less free space at the delivery root than the run is likely to need.
-
-    Measured against the nearest existing ancestor, for the same reason QC-062 is:
-    the root is usually about to be created and is on the same volume either way.
-    """
-    if batch.delivery_root is None:
-        return []
-    root = _nearest_existing(batch.delivery_root)
-    if root is None or not root.is_dir():
-        return []
-    needed = estimate_output_bytes(batch)
-    try:
-        free = shutil.disk_usage(root).free
-    except OSError as exc:
-        # A mount that will not say is a warning, not a crash out of pre-flight.
-        return [QCResult("QC-063", "warning", "batch", f"free space at {root} could not be read: {exc}")]
-    if free >= needed:
-        return []
-    return [
-        QCResult(
-            "QC-063",
-            "error",
-            "batch",
-            f"{free // 1_000_000} MB free at {batch.delivery_root} but the run is estimated at "
-            f"{needed // 1_000_000} MB",
-        )
-    ]
+Named rather than read off the scope, because QC-151 is batch scope too and must not stop
+one: it reports on names already delivered, only an Export or the next run's phase B
+clears it, and refusing that run on it left a batch that could never run again."""
 
 
 def must_fix(batch: Batch) -> list[tuple[str, QCResult]]:
-    """What stops a run: only an error at batch scope, which is about the delivery root
-    every turnover writes to (QC-062, QC-063).
+    """What stops a run: only an error about the delivery root every turnover writes to
+    (QC-062, `RUN_STOPPING_RULES`).
 
     **Nothing else stops a batch or a turnover** (user, 2026-10-07). An error on a row holds
     that one shot back (`planner.holding_errors`) and every other shot renders; a turnover's
     own errors say why it has nothing to render, or report.
     """
-    return [("batch", result) for result in batch.qc if result.severity == "error"]
+    return [
+        ("batch", result)
+        for result in batch.qc
+        if result.severity == "error" and result.rule_id in RUN_STOPPING_RULES
+    ]
 
 
 def blocking_results(batch: Batch) -> list[QCResult]:
@@ -1130,7 +1202,8 @@ def log_results(batch: Batch, when: str) -> None:
             if row.shot_code and row.shot_code != row.clip_name:
                 where += f" ({row.clip_name})"
             for result in row.qc:
-                held = result.severity == "error" and not _phase_b(result)
+                # `holds`, not the severity: QC-089 is red and renders (review, 2026-11-08).
+                held = result.holds and not _phase_b(result)
                 note = "row skipped" if row.skipped else ("holds this shot back" if held else "")
                 emit(where, result, note)
             for deliverable in row.deliverables:
@@ -1198,7 +1271,6 @@ def preflight(batch: Batch, decoders: frozenset[str] | None = None) -> None:
         decoders = decoders_available()
     batch.qc = [result for result in batch.qc if result.rule_id not in OWNED_PREFLIGHT_RULES]
     batch.qc.extend(check_destination_writable(batch.delivery_root))
-    batch.qc.extend(check_free_space(batch))
     for turnover in batch.turnovers:
         turnover.qc = [result for result in turnover.qc if result.rule_id not in OWNED_PREFLIGHT_RULES]
         turnover.qc.extend(check_turnover_folder(turnover))
@@ -1250,7 +1322,11 @@ def _failure(rule_id: str, message: str, severity: Severity = "error") -> QCResu
 
 
 def run_phase_b(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]:
-    """Verify one deliverable against the job that planned it, after the rename.
+    """Verify one deliverable against the job that planned it, at `job.destination`.
+
+    That is the temporary name, before the rename (`render.render_job` passes the job with
+    its destination set to the temp), so a file that fails never takes its final name; or a
+    file already landed that a dead worker's job is asked about again (`_accept_landed`).
 
     The job is the expectation and the file on disk is the claim, which is why this
     takes both: everything phase B checks (frame count, target size, rate, the source
@@ -1270,7 +1346,6 @@ def run_phase_b(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]
     verifier = {
         "raw_dir": _verify_sequence,
         "aux_still": _verify_still,
-        "hdri": _no_checks,
         "hdri_ref": _verify_reference,
         "avidref": _verify_avidref,
         "ref_mp4": _verify_reference,
@@ -1283,14 +1358,9 @@ def run_phase_b(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]
     return verifier(job, deliverable)
 
 
-def _no_checks(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]:
-    """An HDRI is copied as it is, and no check runs on it (user, 2026-10-07)."""
-    return []
-
-
 def _verify_avidref(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]:
     """An Avid reference's mp4 is checked as a reference is (QC-110 to QC-114); a still is not
-    checked, as an HDRI is not."""
+    checked."""
     if job.destination.suffix.lower() == ".mp4":
         return _verify_reference(job, deliverable)
     return []
@@ -1602,10 +1672,11 @@ def _top_level_boxes(path: Path, limit: int = 32) -> list[str]:
 def _verify_audio(job: DeliverableJob, deliverable: Deliverable) -> list[QCResult]:
     """QC-120 and QC-121: the delivered wav against the source it came from."""
     results: list[QCResult] = []
+    byte_copy = (job.in_frame is None or job.rate is None) and job.source.suffix.lower() == WAV_SUFFIX
     if job.in_frame is not None and job.rate is not None:
         # Cut to the picture (user, 2026-09-23), so it is compared to the picture.
         results.extend(_check_trimmed_duration(job))
-    elif job.source.suffix.lower() == WAV_SUFFIX:
+    elif byte_copy:
         # A row with no range: its wav is delivered as a byte copy, so the digest is
         # the whole check.
         if file_digest(job.destination) != file_digest(job.source):
@@ -1627,7 +1698,10 @@ def _verify_audio(job: DeliverableJob, deliverable: Deliverable) -> list[QCResul
                     "QC-121",
                     f"{job.name} is {stream.get('codec_name')} at {depth} bit, not "
                     f"{WAV_CODEC} at {WAV_BIT_DEPTH} bit",
-                    severity="warning" if job.source.suffix.lower() == WAV_SUFFIX else "error",
+                    # Only a byte copy delivers the source's depth by design; anything cut or
+                    # extracted was written at 16 bit and is an error if it is not (review,
+                    # 2026-11-08).
+                    severity="warning" if byte_copy else "error",
                 )
             )
         return results
@@ -1714,7 +1788,6 @@ of them belongs here.
 DELIVERABLE_RULES_BY_KIND: dict[str, tuple[str, ...]] = {
     "raw_dir": ("QC-101", "QC-102", "QC-103", "QC-104", "QC-105", "QC-106", "QC-107"),
     "aux_still": ("QC-103", "QC-104", "QC-105", "QC-106"),
-    "hdri": (),
     "hdri_ref": ("QC-110", "QC-111", "QC-113", "QC-114", "QC-115"),
     "avidref": ("QC-110", "QC-111", "QC-113", "QC-114", "QC-115"),
     "ref_mp4": ("QC-110", "QC-111", "QC-112", "QC-113", "QC-114", "QC-115"),
@@ -1780,6 +1853,8 @@ def check_names_reparse(batch: Batch, show_pattern: str = naming.DEFAULT_SHOW_PA
     """
     results: list[QCResult] = []
     for row in batch.rows:
+        if row.rerun:
+            continue  # its files are being replaced, as in `check_row_complete`, often under a new code
         identity = effective_identity(row, show_pattern)
         for item in row.deliverables:
             if item.status != "done":
@@ -1814,7 +1889,8 @@ def _identity_fault(parsed: naming.ParsedOutput | None, identity: naming.ShotIde
         return None
     if parsed.shot_code != identity.shot_code:
         return f"reads as {parsed.shot_code}, but the row is {identity.shot_code}"
-    if identity.is_still or identity.is_hdri:
+    if identity.is_still or identity.is_hdri or identity.is_as_is:
+        # These names carry no element segment, so the kind and index are in `aux`.
         if (parsed.aux, parsed.aux_index) != (identity.kind, identity.index):
             said, row_is = f"{parsed.aux} {parsed.aux_index}", f"{identity.kind} {identity.index}"
             return f"reads as {said}, but the row is {row_is}"
@@ -1835,12 +1911,12 @@ def cancel_rerun_refusal(row: ShotRow, show_pattern: str = naming.DEFAULT_SHOW_P
     for item in row.deliverables:
         fault = _identity_fault(naming.parse_output_name(item.name, show_pattern), identity)
         if fault is not None:
-            return f"{item.name} {fault}; put it back before cancelling"
+            return f"{item.name} {fault}; put it back before canceling"
     was, now = row.delivered_range, row.current
     if was is not None and now is not None and was != now:
         return (
             f"delivered at {was.in_frame}-{was.out_frame}, now trimmed to {now.in_frame}-{now.out_frame}; "
-            f"put the range back before cancelling"
+            f"put the range back before canceling"
         )
     return None
 

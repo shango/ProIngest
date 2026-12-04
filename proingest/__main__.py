@@ -16,13 +16,38 @@ from pathlib import Path
 from typing import Any
 
 from proingest import __version__
-from proingest.core import batchfile, clf, expiry, exports, logsetup, naming, planner, qc, render, scan
+from proingest.core import (
+    batchfile,
+    clf,
+    expiry,
+    exports,
+    logsetup,
+    naming,
+    planner,
+    platecsv,
+    qc,
+    render,
+    scan,
+    stringout,
+)
 from proingest.core.models import DEFAULT_WORKERS, Batch, Deliverable, ShotRow, Turnover
 
 COLUMNS = ("STATUS", "SHOT", "ELEM", "SOURCE", "RES", "FPS", "IN", "OUT", "DUR", "MAX", "AUDIO")
 
+INTERRUPTED_EXIT = 130
+"""Ctrl-C during a render: the shell's own code for a process stopped by SIGINT."""
+
 EXPIRED_EXIT = 3
 """A packaged build a calendar month past its release refuses every subcommand (`core/expiry.py`)."""
+
+
+def _show_pattern(text: str) -> str:
+    """`--show-pattern` refused at the prompt when it cannot be used, rather than as an
+    `re.error` out of the scan or plan (review, 2026-11-08; `naming.show_pattern_problem`)."""
+    problem = naming.show_pattern_problem(text)
+    if problem is not None:
+        raise argparse.ArgumentTypeError(problem)
+    return text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,15 +68,23 @@ def main(argv: list[str] | None = None) -> int:
     scan_parser = subparsers.add_parser("scan", help="scan turnover folders and print the row table")
     scan_parser.add_argument("folders", nargs="+", type=Path)
     scan_parser.add_argument("--save", type=Path, help="write the result to a .pibatch file")
-    scan_parser.add_argument("--name", default="untitled", help="batch name")
-    scan_parser.add_argument("--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, help=pattern_help)
+    scan_parser.add_argument(
+        "--name", help="batch name (default: the --save file's name, as the app names a batch, else untitled)"
+    )
+    scan_parser.add_argument(
+        "--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, type=_show_pattern, help=pattern_help
+    )
     scan_parser.add_argument(
         "--rules",
         type=Path,
         help="JSON file of rule threshold overrides (FR-12); saved into the batch",
     )
 
-    run_parser = subparsers.add_parser("run", help="plan and render a saved batch")
+    run_parser = subparsers.add_parser(
+        "run",
+        help="plan and render a saved batch, then write each delivered turnover's stringout, the QC log "
+        "and the shot tracker, as the app's Run does",
+    )
     run_parser.add_argument("batch", type=Path, help="a .pibatch file")
     run_parser.add_argument("--delivery-root", type=Path, help="overrides the batch's own root")
     run_parser.add_argument(
@@ -61,7 +94,9 @@ def main(argv: list[str] | None = None) -> int:
         help=f"worker processes (default {DEFAULT_WORKERS})",
     )
     run_parser.add_argument("--dry-run", action="store_true", help="print the plan and write nothing")
-    run_parser.add_argument("--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, help=pattern_help)
+    run_parser.add_argument(
+        "--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, type=_show_pattern, help=pattern_help
+    )
 
     qc_parser = subparsers.add_parser("qc", help="write the QC log and shot tracker for a batch")
     qc_parser.add_argument("batch", type=Path, help="a .pibatch file")
@@ -69,12 +104,29 @@ def main(argv: list[str] | None = None) -> int:
     qc_parser.add_argument(
         "--out", type=Path, help="write both files here instead of the show's _reports folder"
     )
-    qc_parser.add_argument("--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, help=pattern_help)
+    qc_parser.add_argument(
+        "--show-pattern", default=naming.DEFAULT_SHOW_PATTERN, type=_show_pattern, help=pattern_help
+    )
+
+    # Support only, so hidden: the Ask model answering one question (core/assistant/selftest.py),
+    # and timed at two prompt sizes (core/assistant/bench.py). Without a folder, the installed model.
+    for flag in ("--ask-selftest", "--ask-bench"):
+        parser.add_argument(flag, nargs="?", const=INSTALLED, metavar="MODEL_FOLDER", help=argparse.SUPPRESS)
+    parser.add_argument("--ask-mlx-check", action="store_true", help=argparse.SUPPRESS)
 
     args = parser.parse_args(argv)
     # Console only: the log file lives in a folder `ui/paths.py` asks Qt for, and the
     # subcommands are the headless half that must not import PySide6 to print a table.
     logsetup.configure(level=logging.INFO if args.verbose else logging.WARNING)
+
+    if args.ask_selftest is not None:
+        return _ask_selftest(args.ask_selftest)
+    if args.ask_bench is not None:
+        return _ask_bench(args.ask_bench)
+    if args.ask_mlx_check:
+        from proingest.core.assistant import bench
+
+        return bench.mlx_check(sys.stdout)
 
     refused = expiry.refusal() if args.command else None
     if refused is not None:
@@ -82,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
         return EXPIRED_EXIT
 
     if args.command == "scan":
-        return _scan(args.folders, args.save, args.name, args.rules, args.show_pattern)
+        name = args.name or (batchfile.batch_path(args.save).stem if args.save else "untitled")
+        return _scan(args.folders, args.save, name, args.rules, args.show_pattern)
 
     if args.command == "run":
         return _run(
@@ -97,6 +150,51 @@ def main(argv: list[str] | None = None) -> int:
         return _qc(args.batch, args.delivery_root, args.out, args.show_pattern)
 
     return _launch_ui()
+
+
+INSTALLED = ""
+"""`--ask-selftest` or `--ask-bench` given no folder: the model Settings installed."""
+
+
+def _model_folder(given: str) -> Path | None:
+    if given != INSTALLED:
+        return Path(given)
+    from PySide6.QtCore import QCoreApplication
+
+    from proingest.core.assistant import modelfile
+    from proingest.ui import paths
+
+    # The app data folder is named from the application name, as `ui/app.py` sets it.
+    QCoreApplication.setApplicationName(paths.APPLICATION_NAME)
+    model = modelfile.installed_model(paths.models_dir())
+    if model is None:
+        print(f"No model is installed in {paths.models_dir()}. Give its folder.", file=sys.stderr)
+        return None
+    return model.folder
+
+
+def _ask_selftest(given: str) -> int:
+    from proingest.core.assistant import selftest
+    from proingest.core.assistant.process import MlxFactory, ProcessBackend
+
+    folder = _model_folder(given)
+    if folder is None:
+        return 1
+    backend = ProcessBackend(MlxFactory(folder))
+    try:
+        return selftest.run(backend, sys.stdout)
+    finally:
+        backend.stop()
+
+
+def _ask_bench(given: str) -> int:
+    from proingest.core.assistant import bench
+
+    folder = _model_folder(given)
+    if folder is None:
+        return 1
+    bench.mlx_run(folder, sys.stdout)
+    return 0
 
 
 def _launch_ui() -> int:
@@ -226,19 +324,94 @@ def _run(
         return 0
 
     print()
-    reporter = _ProgressPrinter()
-    written = render.execute(planned, workers=jobs, on_progress=reporter)
-    render.apply_results(batch, written, show_pattern)
-    if any(item.status == "done" for item in written):
-        render.make_user_folders(root)
+    _record_in_flight(batch, batch_path, planned)
+    finished = False
     try:
-        batchfile.backup(batch_path)
+        written = render.execute(planned, workers=jobs, on_progress=_ProgressPrinter())
+        finished = True
+    except KeyboardInterrupt:
+        print("\nstopped: what landed is kept, and the next run renders only the rest", file=sys.stderr)
+        return INTERRUPTED_EXIT
+    finally:
+        if not finished:
+            # The plan, saved again however the render ended: what landed reads back as
+            # done when the batch is next loaded (`batchfile.reconcile_with_filesystem`).
+            _save_quietly(batch, batch_path)
+
+    render.apply_results(batch, written, show_pattern)
+    touched = _turnovers_written(batch, written)
+    if touched:
+        render.make_user_folders(root)
+    for turnover in touched:
+        # Never raises: a stringout that could not be made is QC-142 on its turnover.
+        made = stringout.build(batch, turnover, root, show_pattern, workers=jobs)
+        if made is not None:
+            print(f"  {made.name:52} done")
+        for result in turnover.qc:
+            if result.rule_id in stringout.STRINGOUT_RULES:
+                print(f"  {result.severity.upper():7} {result.rule_id}  {result.message}")
+    # The default column list: the command line reads no app settings, as for the show pattern.
+    shots = platecsv.shots_to_write(batch, written, show_pattern)
+    for made_csv in platecsv.write(batch, root, shots, [], show_pattern):
+        if made_csv.path is not None:
+            print(f"  {made_csv.path.name:52} done")
+        else:
+            print(f"  {'ERROR':7} {platecsv.RULE}  {made_csv.shot_code}: {made_csv.problem}")
+    try:
         batchfile.save(batch, batch_path)
     except OSError as exc:
         print(f"error: the run finished but the batch could not be saved: {exc}", file=sys.stderr)
         return 2
+    _write_run_reports(batch, root, show_pattern)
 
     return _report_run(written, batch_path)
+
+
+def _record_in_flight(batch: Batch, batch_path: Path, planned: list[planner.DeliverableJob]) -> None:
+    """The batch file, before any job starts, with what is about to render marked so.
+
+    The CLI's half of the app's `RunController._record_in_flight` (review, 2026-11-11): a
+    Ctrl-C or a crash mid run then reopens as what landed, rather than as the batch before
+    the plan, whose next run would render the landed shots again at the next version. A
+    write that fails is said and the run goes on, as in the app.
+    """
+    try:
+        batchfile.backup(batch_path)
+        batchfile.save_in_flight(batch, batch_path, {job.destination for job in planned})
+    except OSError as exc:
+        print(
+            f"warning: the batch could not be saved before the run ({exc}); a crash would lose it",
+            file=sys.stderr,
+        )
+
+
+def _save_quietly(batch: Batch, batch_path: Path) -> None:
+    try:
+        batchfile.save(batch, batch_path)
+    except OSError as exc:
+        print(f"error: the batch could not be saved: {exc}", file=sys.stderr)
+
+
+def _turnovers_written(batch: Batch, written: list[Deliverable]) -> list[Turnover]:
+    """The turnovers a run delivered something to, in batch order: the ones whose
+    stringout the app rebuilds after a run (`ui/run_controller.turnovers_written`)."""
+    names = {item.name for item in written if item.status == "done"}
+    ids = {row.turnover_id for row in batch.rows if any(item.name in names for item in row.deliverables)}
+    return [turnover for turnover in batch.turnovers if turnover.turnover_id in ids]
+
+
+def _write_run_reports(batch: Batch, root: Path, show_pattern: str) -> None:
+    """The QC log and the shot tracker, into the show's `_reports` (FR-10, UI_SPEC section
+    7), after the stringouts so the tracker can name them. A batch with no shot code has no
+    show to file them under, which is said rather than raised: the delivery is written."""
+    try:
+        log_path, tracker_path = exports.report_paths(batch, root, show_pattern=show_pattern)
+        exports.write_qc_log(batch, log_path)
+        exports.write_shot_tracker(batch, tracker_path)
+    except (OSError, ValueError) as exc:
+        print(f"error: the reports could not be written: {exc}", file=sys.stderr)
+        return
+    print(f"wrote {log_path}\nwrote {tracker_path}")
 
 
 def _qc(
@@ -265,7 +438,7 @@ def _qc(
     qc.apply_phase_b(batch, show_pattern)
 
     try:
-        log_path, tracker_path = _report_destinations(batch, out)
+        log_path, tracker_path = _report_destinations(batch, out, show_pattern)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -284,12 +457,12 @@ def _qc(
     return 1 if counts["error"] else 0
 
 
-def _report_destinations(batch: Batch, out: Path | None) -> tuple[Path, Path]:
+def _report_destinations(batch: Batch, out: Path | None, show_pattern: str) -> tuple[Path, Path]:
     """Where the two files go: `--out`, or the show's `_reports` folder."""
     if out is None:
         if batch.delivery_root is None:
             raise ValueError("the batch has no delivery root; pass --delivery-root or --out")
-        return exports.report_paths(batch, batch.delivery_root)
+        return exports.report_paths(batch, batch.delivery_root, show_pattern=show_pattern)
     log_name, tracker_name = exports.report_names(batch)
     return out / log_name, out / tracker_name
 
@@ -363,13 +536,13 @@ def _report_run(written: list[Deliverable], batch_path: Path) -> int:
     for deliverable in written:
         for result in deliverable.qc:
             print(f"  {result.severity.upper():7} {result.rule_id}  {result.message}")
-    print(f"wrote {batch_path.with_suffix(batchfile.SUFFIX)}")
+    print(f"wrote {batchfile.batch_path(batch_path)}")
     return 1 if failed else 0
 
 
 def _has_errors(batch: Batch) -> bool:
     turnover_errors = any(r.severity == "error" for t in batch.turnovers for r in t.qc)
-    return turnover_errors or any(row.errors() for row in batch.rows)
+    return turnover_errors or any(planner.holding_errors(row) for row in batch.rows)
 
 
 def _print_batch(batch: Batch) -> None:

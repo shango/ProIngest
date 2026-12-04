@@ -1,4 +1,4 @@
-"""The final EDL, which is the cut, and a shot's colour chain from its AMF.
+"""The final EDL, which is the cut, and a shot's color chain from its AMF.
 
 COLOR_AND_FORMAT section 1. Two failures are what these tests exist for and neither
 looks like a failure: a row conformed from a neighbour's event delivers the wrong
@@ -10,6 +10,7 @@ tests ask what a written CLF actually does to a pixel rather than what it is cal
 from __future__ import annotations
 
 import pickle
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from proingest.core.models import (
     FrameRate,
     Grade,
     GradeLook,
+    InOut,
     MediaInfo,
     ShotRow,
     SourceEncodingOrigin,
@@ -146,7 +148,7 @@ class TestReadFinalEdl:
 
     def test_drop_frame_is_refused_rather_than_misread(self, tmp_path: Path) -> None:
         text = FINAL_EDL.replace("01:00:00:08", "01:00:00;08")
-        with pytest.raises(clf.ColorSessionError, match="QC-027"):
+        with pytest.raises(clf.ColorSessionError, match="drop-frame timecode"):
             clf.read_final_edl(edl(tmp_path, text), RATE_24)
 
     def test_an_edl_with_no_video_events_is_refused(self, tmp_path: Path) -> None:
@@ -270,6 +272,27 @@ class TestEdlLayouts:
         events = clf.read_final_edl(edl(tmp_path, text), RATE_24)
         assert [(event.event_id, event.position) for event in events] == [("001", 0), ("003", 1)]
 
+    def test_the_incoming_side_of_a_dissolve_is_its_to_clip(self, tmp_path: Path) -> None:
+        """Review, 2026-11-08: a CMX dissolve writes event 002 twice, the outgoing clip held
+        for no frames and then the incoming one, followed by `FROM CLIP NAME` (the outgoing
+        clip) and `TO CLIP NAME` (the incoming one). The incoming event was named after the
+        outgoing clip, so both clips' rows claimed one event (QC-066 and QC-067)."""
+        text = (
+            "TITLE: MELT_FINAL_v03\nFCM: NON-DROP FRAME\n\n"
+            "001  MELT0001 V     C        01:00:00:08 01:00:09:08 01:00:00:00 01:00:09:00\n"
+            "* FROM CLIP NAME: MELT0001_pl01.mov\n\n"
+            "002  MELT0001 V     C        01:00:09:08 01:00:09:08 01:00:09:00 01:00:09:00\n"
+            "002  MELT0002 V     D    024 02:00:00:00 02:00:04:00 01:00:09:00 01:00:13:00\n"
+            "* FROM CLIP NAME: MELT0001_pl01.mov\n"
+            "* TO CLIP NAME: MELT0002_pl01.mov\n"
+        )
+        events = clf.read_final_edl(edl(tmp_path, text), RATE_24)
+        assert [(event.event_id, event.clip_name, event.position) for event in events] == [
+            ("001", "MELT0001_pl01.mov", 0),
+            ("002", "MELT0002_pl01.mov", 1),
+        ]
+        assert events[1].source_in == 172800
+
     def test_a_zero_length_event_conforms_nothing(self, tmp_path: Path) -> None:
         """The outgoing side of a dissolve is written as a cut covering no frames."""
         text = FINAL_EDL.replace("02:00:00:00 02:00:04:00", "02:00:00:00 02:00:00:00")
@@ -316,7 +339,7 @@ class TestSession:
 
 
 class TestShotColor:
-    """What rides on a render job: a colour space name, the AMF's looks and its display.
+    """What rides on a render job: a color space name, the AMF's looks and its display.
 
     The failure these guard against is the one COLOR_AND_FORMAT section 1 warns about
     under the chain diagram: a look applied in the wrong space, or a conversion applied
@@ -395,6 +418,107 @@ class TestShotColor:
         assert isinstance(output, ocio.DisplayViewTransform)
         assert (output.getDisplay(), output.getView()) == (color_fixtures.DISPLAY, color_fixtures.VIEW)
 
+    def test_a_graded_view_branch_ends_raised_from_gamma_2_2_to_2_35(self, tmp_path: Path) -> None:
+        """User, 2026-12-01: Ben's grades go out "a gamma just .15 over 2.2"."""
+        graded = clf.ShotColor(
+            source_encoding="ACEScct",
+            looks=(doubled(tmp_path),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert graded.lifted()
+        *chain, lift = graded.view_transforms()
+        assert isinstance(chain[-1], ocio.DisplayViewTransform)
+        assert isinstance(lift, ocio.ExponentTransform)
+        pixels = np.array([[[0.3, ACESCCT_MID_GREY, 0.55]]], dtype=np.float32)
+        at_2_2 = pixels.copy()
+        color.apply(at_2_2, color.processor(*chain))
+        color.apply(pixels, color.processor(*chain, lift))
+        assert np.allclose(pixels, at_2_2 ** (2.2 / 2.35), atol=1e-4)
+        assert np.all(pixels > at_2_2)
+
+    def test_only_a_graded_clip_through_gamma_2_2_is_lifted(self, tmp_path: Path) -> None:
+        """Ungraded (the Reference Gamut Compress alone is no grade), another display, and a
+        source kept to its code values all end at the output transform as before."""
+        ungraded = clf.ShotColor(
+            source_encoding="ACEScct",
+            looks=(GAMUT_COMPRESS,),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        other_display = replace(ungraded, looks=(doubled(tmp_path),), display=color.REC1886_VIEW[0])
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", descriptor="Rec.709")
+        kept = replace(
+            ungraded,
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(GradeLook("clf", str(clf_path), on_source=True),),
+        )
+        for shot_color in (ungraded, other_display, kept):
+            assert not shot_color.lifted()
+            assert not any(isinstance(leg, ocio.ExponentTransform) for leg in shot_color.view_transforms())
+
+    def test_a_source_made_for_the_view_passes_through_untouched(self) -> None:
+        """A Rec.709 clip with no color files (user, 2026-11-25) is the view undone, so the
+        view applied again is nothing: its code values exactly, not a round trip."""
+        rec709 = clf.ShotColor(
+            source_encoding=color.csv_encoding("Rec.709 (Scene)"),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert rec709.view_transforms() == []
+        pixels = np.array([[[0.0, 0.746, 1.0], [0.2, 0.0, 0.0]]], dtype=np.float32)
+        expected = pixels.copy()
+        color.apply(pixels, color.processor(*rec709.view_transforms()))
+        assert np.array_equal(pixels, expected)
+
+    def test_a_graded_source_made_for_the_view_still_gets_its_grade(self, tmp_path: Path) -> None:
+        graded = clf.ShotColor(
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(doubled(tmp_path),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert len(graded.view_transforms()) > 1
+
+    def test_a_rec709_clf_on_a_rec709_source_is_its_whole_chain(self, tmp_path: Path) -> None:
+        """User, 2026-11-25: a Rec.709 plate still comes with a CLF. One made for Rec.709 code
+        values is applied to them, and nothing else is: no trip into ACES and back."""
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", gain=1.5, descriptor="Rec.709")
+        graded = clf.ShotColor(
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(GradeLook("clf", str(clf_path), on_source=True),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert graded.passes_through()
+        pixels = np.array([[[0.2, 0.4, 0.6]]], dtype=np.float32)
+        color.apply(pixels, color.processor(*graded.view_transforms()))
+        assert np.allclose(pixels, [[[0.3, 0.6, 0.9]]], atol=1e-6)
+
+    def test_a_rec709_clf_goes_before_the_input_transform_beside_an_aces_look(self, tmp_path: Path) -> None:
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", descriptor="Rec.709")
+        graded = clf.ShotColor(
+            source_encoding=color.inverse_view(*color.DEFAULT_VIEW),
+            looks=(GAMUT_COMPRESS, GradeLook("clf", str(clf_path), on_source=True)),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        assert not graded.passes_through()
+        first, second, *_ = graded.view_transforms()
+        assert isinstance(first, ocio.FileTransform) and isinstance(second, ocio.DisplayViewTransform)
+
+    def test_a_rec709_clf_on_any_other_source_is_refused(self, tmp_path: Path) -> None:
+        """QC-076 holds the row at scan; this is the render's own guard."""
+        clf_path = color_fixtures.make_clf(tmp_path / "n.clf", descriptor="Rec.709")
+        wrong = clf.ShotColor(
+            source_encoding="ACEScct",
+            looks=(GradeLook("clf", str(clf_path), on_source=True),),
+            display=color.DEFAULT_VIEW[0],
+            view=color.DEFAULT_VIEW[1],
+        )
+        with pytest.raises(clf.ClfError, match=r"Rec\.709 code values"):
+            wrong.view_transforms()
+
     def test_the_display_follows_the_amf(self) -> None:
         """Gamma 2.2 Rec.709 is turnover097's; it renders mid grey differently from sRGB."""
         gamma = clf.ShotColor(
@@ -450,6 +574,25 @@ class TestShotColorFromRow:
     def test_a_row_naming_no_encoding_gets_a_chain_that_names_none(self) -> None:
         assert clf.shot_color(row()).source_encoding is None
 
+    def test_a_rec709_clip_with_no_amf_goes_out_in_its_own_display(self) -> None:
+        """A gamma 2.4 clip keeps its code values and its header says Rec.1886, not the
+        default view's gamma 2.2 (review, 2026-11-25)."""
+        gamma24 = row(source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"), source_encoding_origin="CSV")
+        gamma24.csv_input_color_space = "Rec.709 Gamma 2.4"
+        shot_color = clf.shot_color(gamma24)
+        assert (shot_color.display, shot_color.view) == color.REC1886_VIEW
+        assert shot_color.passes_through() and shot_color.view_transforms() == []
+        assert shot_color.csv_input_color_space == "Rec.709 Gamma 2.4"
+
+    def test_an_amf_s_display_still_decides_for_a_rec709_clip(self, tmp_path: Path) -> None:
+        """With an AMF, the plate goes out through its output transform, as Resolve's does."""
+        graded = row(source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"), source_encoding_origin="CSV")
+        display, view = color.DEFAULT_VIEW
+        graded.grade = Grade(amf=tmp_path / "x.amf", display=display, view=view)
+        shot_color = clf.shot_color(graded)
+        assert (shot_color.display, shot_color.view) == color.DEFAULT_VIEW
+        assert not shot_color.passes_through()
+
 
 class TestMotionEffects:
     """An M2 at speed 0 is a freeze: one source frame held (Turnover121, 2026-09-23)."""
@@ -485,3 +628,152 @@ class TestMotionEffects:
         path.write_text(self.EDL + "M2   AX             024.0                00:00:06:04\n")
         frozen, normal = clf.read_final_edl(path, FrameRate(24))
         assert not frozen.retimed(FrameRate(24)) and not normal.retimed(FrameRate(24))
+
+
+class TestMidnight:
+    """A night shoot's clip that runs through midnight (review, 2026-11-11): its timecode
+    goes 23:59:59:23 then 00:00:00:00, and the cut is read on that one clock."""
+
+    DAY = 24 * 60 * 60 * 24
+
+    def media(self) -> MediaInfo:
+        start = self.DAY - 48  # 23:59:58:00
+        return MediaInfo(
+            path=Path("C001.mov"),
+            codec="prores",
+            pixel_format="yuv422p10le",
+            width=3840,
+            height=2160,
+            rate=RATE_24,
+            frame_count=240,
+            start_timecode=start,
+        )
+
+    def edl(self, tmp_path: Path, source: str) -> Path:
+        path = tmp_path / "t.edl"
+        path.write_text(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+            f"001  AX       V     C        {source} 01:00:00:00 01:00:01:00  \n"
+            "* FROM CLIP NAME: C001.mov\n"
+        )
+        return path
+
+    def test_a_cut_after_midnight_lands_where_it_is_in_the_file(self, tmp_path: Path) -> None:
+        (event,) = clf.read_final_edl(self.edl(tmp_path, "00:00:00:00 00:00:01:00"), RATE_24)
+        assert clf.approved_in_out(event, self.media()) == InOut(48, 71)
+
+    def test_an_event_through_midnight_is_kept(self, tmp_path: Path) -> None:
+        (event,) = clf.read_final_edl(self.edl(tmp_path, "23:59:59:12 00:00:00:12"), RATE_24)
+        assert event.duration == 24
+        assert clf.approved_in_out(event, self.media()) == InOut(36, 59)
+
+
+class TestAMotionEffectUnderADissolve:
+    """Review, 2026-11-11: the outgoing clip's M2 follows the incoming D event, and was read
+    as the incoming clip's retime."""
+
+    def test_an_m2_naming_another_reel_is_not_this_event_s(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+            "001  OUTREEL  V     C        00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+            "002  OUTREEL  V     C        00:00:20:00 00:00:20:00 01:00:10:00 01:00:10:00  \n"
+            "002  INREEL   V     D    024 00:00:30:00 00:00:40:00 01:00:10:00 01:00:20:00  \n"
+            "M2   OUTREEL        048.0                00:00:20:00\n"
+        )
+        events = clf.read_final_edl(path, RATE_24)
+        incoming = next(event for event in events if event.reel == "INREEL")
+        assert incoming.speed is None and not incoming.retimed(RATE_24)
+
+    DISSOLVE = (
+        "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+        "001  Master   V     C        00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+        "M2   Master         000.0                00:00:10:00\n"
+        "* FROM CLIP NAME: A.MP4\n\n"
+        "002  Master   V     C        00:00:20:00 00:00:20:00 01:00:10:00 01:00:10:00  \n"
+        "002  Master   V     D    024 00:00:30:00 00:00:40:00 01:00:10:00 01:00:20:00  \n"
+        "M2   Master         000.0                00:00:20:00\n"
+        "* FROM CLIP NAME: A.MP4\n"
+        "* TO CLIP NAME: B.MP4\n"
+    )
+    """Resolve writes the reel `Master` for every camera clip (turnover161's SHOT3012), so the
+    reel cannot tell the outgoing clip's M2 from the incoming one's: the entry timecode does."""
+
+    def test_a_frozen_clip_dissolving_out_does_not_freeze_the_one_coming_in(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(self.DISSOLVE)
+        outgoing, incoming = clf.read_final_edl(path, RATE_24)
+        assert outgoing.freeze
+        assert incoming.speed is None and not incoming.freeze
+
+    def test_the_incoming_clip_s_own_m2_is_its_own(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(self.DISSOLVE + "M2   Master         048.0                00:00:30:00\n")
+        _, incoming = clf.read_final_edl(path, RATE_24)
+        assert incoming.speed == 48 and incoming.retimed(RATE_24)
+
+
+class TestADissolveToBlack:
+    """Review, 2026-11-11: CMX writes a fade out as the clip held for no frames, then a
+    dissolve to the reel `BL` under the fading clip's `FROM CLIP NAME`. No real Resolve
+    export of one has been seen; this is the CMX convention."""
+
+    EDL = (
+        "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+        "001  Master   V     C        00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+        "* FROM CLIP NAME: A.MP4\n\n"
+        "002  Master   V     C        00:00:30:00 00:00:40:00 01:00:10:00 01:00:20:00  \n"
+        "* FROM CLIP NAME: B.MP4\n\n"
+        "003  Master   V     C        00:00:40:00 00:00:40:00 01:00:20:00 01:00:20:00  \n"
+        "003  BL       V     D    024 00:00:00:00 00:00:01:00 01:00:20:00 01:00:21:00  \n"
+        "* FROM CLIP NAME: B.MP4\n\n"
+        "004  Master   V     C        00:00:50:00 00:01:00:00 01:00:21:00 01:00:31:00  \n"
+        "* FROM CLIP NAME: C.MP4\n"
+    )
+
+    def test_black_is_no_event_and_takes_no_place(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(self.EDL)
+        events = clf.read_final_edl(path, RATE_24)
+        assert [(event.clip_name, event.position) for event in events] == [
+            ("A.MP4", 0),
+            ("B.MP4", 1),
+            ("C.MP4", 2),
+        ]
+
+    def test_a_dissolve_up_from_black_is_the_clip_coming_in(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_text(
+            "TITLE: T\nFCM: NON-DROP FRAME\n\n"
+            "001  BL       V     C        00:00:00:00 00:00:00:00 01:00:00:00 01:00:00:00  \n"
+            "001  Master   V     D    024 00:00:10:00 00:00:20:00 01:00:00:00 01:00:10:00  \n"
+            "* TO CLIP NAME: A.MP4\n"
+        )
+        (event,) = clf.read_final_edl(path, RATE_24)
+        assert (event.clip_name, event.position) == ("A.MP4", 0)
+
+
+class TestTheEdlText:
+    """Review, 2026-11-11: how the EDL's bytes and a drop-frame timecode are read."""
+
+    def test_drop_frame_says_so_in_a_sentence(self, tmp_path: Path) -> None:
+        text = FINAL_EDL.replace("01:00:00:08", "01:00:00;08")
+        with pytest.raises(clf.ColorSessionError) as raised:
+            clf.read_final_edl(edl(tmp_path, text), RATE_24)
+        assert "event 001 has drop-frame timecode 01:00:00;08," in str(raised.value)
+        assert "is not supported" not in str(raised.value)
+
+    def test_a_utf8_bom_does_not_lose_the_first_event(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_bytes(("﻿" + FINAL_EDL.split("\n", 3)[3]).encode("utf-8"))
+        assert [event.event_id for event in clf.read_final_edl(path, RATE_24)] == ["001", "002"]
+
+    def test_an_accented_name_keeps_its_accent(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_bytes(FINAL_EDL.replace("MELT0001_pl01.mov", "Café.mov").encode("utf-8"))
+        assert clf.read_final_edl(path, RATE_24)[0].clip_name == "Café.mov"
+
+    def test_a_windows_code_page_name_keeps_its_accent(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.edl"
+        path.write_bytes(FINAL_EDL.replace("MELT0001_pl01.mov", "Café.mov").encode("cp1252"))
+        assert clf.read_final_edl(path, RATE_24)[0].clip_name == "Café.mov"

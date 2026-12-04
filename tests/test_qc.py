@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from proingest.core import naming, qc, render
+from proingest.core import color, naming, qc, render
 from proingest.core.models import (
     AudioInfo,
     Batch,
@@ -450,6 +450,35 @@ class TestDuration:
         assert results[0].severity == "warning", "rendered as it is since 2026-10-07 (user)"
         assert results[0].message.startswith("Plate was 264 frames on the timeline")
 
+
+class TestExrLength:
+    def test_the_limit_itself_is_clean(self) -> None:
+        assert qc.check_exr_length(row(current=InOut(1001, 1250)), qc.DEFAULT_SETTINGS) == []
+
+    def test_one_frame_over_is_red(self) -> None:
+        results = qc.check_exr_length(row(current=InOut(1001, 1251)), qc.DEFAULT_SETTINGS)
+        assert ids(results) == ["QC-089"]
+        assert results[0].severity == "error"
+        assert not results[0].holds, "red on the row, and the shot still renders"
+        assert results[0].message == "EXR shot was 251 frames on the timeline, above the 250 frame limit"
+
+    def test_the_limit_is_a_setting(self) -> None:
+        settings = qc.RuleSettings(max_exr_frames=300)
+        assert qc.check_exr_length(row(current=InOut(1001, 1251)), settings) == []
+        assert qc.RuleSettings.from_dict(settings.to_dict()) == settings
+
+    def test_every_sequence_type_is_asked_not_only_a_plate(self) -> None:
+        element = replace(row(current=InOut(1001, 1300)), identity=identity_of("MELT0001_el01"))
+        assert ids(qc.check_exr_length(element, qc.DEFAULT_SETTINGS)) == ["QC-089"]
+
+    def test_a_still_has_no_sequence(self) -> None:
+        still = replace(row(current=InOut(1001, 1300)), identity=identity_of("MELT0001_pl01_colorChart_01"))
+        assert qc.check_exr_length(still, qc.DEFAULT_SETTINGS) == []
+
+    def test_a_freeze_has_no_sequence(self) -> None:
+        frozen = replace(row(current=InOut(1001, 1300)), freeze=True)
+        assert "QC-089" not in ids(qc.run_row_rules(frozen, RATE_24))
+
     @pytest.mark.parametrize("kind", ["cp01", "el01", "wit01"])
     def test_only_a_plate_has_limits(self, kind: str) -> None:
         """User, 2026-09-29: no min or max for anything but the pl shot type."""
@@ -583,7 +612,7 @@ class TestSourceEncodingRule:
         assert results[0].severity == "error"
         assert "no AMF" in results[0].message
 
-    @pytest.mark.parametrize("cause", ["QC-075", "QC-012"])
+    @pytest.mark.parametrize("cause", ["QC-075", "QC-012", "QC-066", "QC-067"])
     def test_silent_where_the_missing_amf_or_file_is_already_the_error(self, cause: str) -> None:
         """Turnover135 (user, 2026-10-06, "too much noise"): one cause, one error. QC-075 or
         QC-012 already holds the row back, so QC-046 saying it again was noise."""
@@ -615,6 +644,26 @@ class TestSourceEncodingRule:
         assert ids(results) == ["QC-047"]
         assert results[0].severity == "error"
 
+    def test_a_rec709_aux_still_named_only_by_the_csv_is_held(self) -> None:
+        """Review, 2026-11-25: `Rec.709 (Scene)` is the camera curve, not a display render, and
+        a chart converted through the wrong one still looks like a chart (OQ-110)."""
+        chart = self.chart(source_encoding=color.csv_encoding("Rec.709 (Scene)"), grade=None)
+        chart.source_encoding_origin, chart.csv_input_color_space = "CSV", "Rec.709 (Scene)"
+        (held,) = qc.check_source_encoding(chart)
+        assert (held.rule_id, held.severity) == ("QC-047", "error")
+        assert "'Rec.709 (Scene)'" in held.message
+
+    def test_a_rec709_plate_named_only_by_the_csv_is_not(self) -> None:
+        plate = row(source_encoding=color.csv_encoding("Rec.709 (Scene)"), grade=None)
+        plate.source_encoding_origin = "CSV"
+        assert qc.check_source_encoding(plate) == []
+
+    def test_an_aux_still_its_amf_calls_a_display_render_is_not(self) -> None:
+        """Turnover144's chart: the AMF's inverse output transform says which curve."""
+        chart = self.chart(source_encoding=color.inverse_view(*color.DEFAULT_VIEW))
+        chart.source_encoding_origin = "AMF"
+        assert qc.check_source_encoding(chart) == []
+
     def test_a_bts_still_is_not_blocked(self) -> None:
         """It is copied byte for byte and never transformed."""
         bts = row(clip_name="MELT0001_pl01_BTS_01", source_encoding=None, grade=None)
@@ -634,7 +683,8 @@ class TestColorChain:
         assert results[0].severity == "info"
         assert results[0].message == (
             "rendered through CanonLog3 CinemaGamut D55 to ACES2065-1, then ACES 1.3 Reference Gamut "
-            "Compression, C4261_1_ClipGraph_CorrectorNode_1.clf, then ACEScg"
+            "Compression, C4261_1_ClipGraph_CorrectorNode_1.clf, then ACEScg, then "
+            f"{color.DEFAULT_VIEW[0]}, then gamma 2.35"
         )
 
     def test_a_row_with_no_look_names_the_input_transform(self) -> None:
@@ -644,13 +694,36 @@ class TestColorChain:
         assert "no look" in message
         assert "CanonLog3 CinemaGamut D55 to ACEScg" in message
 
-    def test_an_aux_still_says_it_is_never_graded(self) -> None:
+    def test_an_ungraded_aux_still_says_it_is_never_graded(self) -> None:
+        chart = row(clip_name="MELT0001_pl01_colorChart_01", source_encoding="BMDFilm WideGamut Gen5")
+        chart.grade = replace(GRADED, looks=(GradeLook("look", "ACES 1.3 Reference Gamut Compression"),))
+        message = qc.check_color_chain(chart)[0].message
+        assert message == "aux still rendered through BMDFilm WideGamut Gen5 to ACEScg, never graded"
+
+    def test_a_graded_aux_still_names_its_grade_and_the_lift(self) -> None:
+        """Delivered like a plate since 2026-12-01 (user: "If the stills have been graded, yes")."""
         chart = row(clip_name="MELT0001_pl01_colorChart_01", source_encoding="BMDFilm WideGamut Gen5")
         chart.grade = GRADED
         message = qc.check_color_chain(chart)[0].message
-        assert "aux still" in message
-        assert "never graded" in message
-        assert "BMDFilm WideGamut Gen5" in message
+        assert message == (
+            "aux still rendered through BMDFilm WideGamut Gen5 to ACES2065-1, then "
+            f"C4261_1_ClipGraph_CorrectorNode_1.clf, then ACEScg, then {color.DEFAULT_VIEW[0]}, "
+            "then gamma 2.35"
+        )
+
+    def test_a_rec709_plate_with_no_amf_says_it_kept_its_code_values(self) -> None:
+        """It was 'rendered through the input transform alone', which no plate is (review)."""
+        plate = row(source_encoding=color.csv_encoding("Rec.709"), grade=None)
+        message = qc.check_color_chain(plate)[0].message
+        assert message.startswith("no transform: the source is already Gamma 2.2 Rec.709 - Display")
+        assert "keeps the source's code values" in message
+
+    def test_a_rec709_clf_is_named_on_the_code_values(self, tmp_path: Path) -> None:
+        graded = row(source_encoding=color.inverse_view(*color.DEFAULT_VIEW))
+        node = GradeLook("clf", str(tmp_path / "C1_1_ClipGraph_CorrectorNode_1.clf"), on_source=True)
+        graded.grade = replace(GRADED, looks=(node,))
+        message = qc.check_color_chain(graded)[0].message
+        assert message.startswith("C1_1_ClipGraph_CorrectorNode_1.clf on its code values: the source is")
 
     def test_a_row_with_neither_says_so(self) -> None:
         message = qc.check_color_chain(row(source_encoding=None))[0].message
@@ -689,6 +762,65 @@ class TestDuplicateNames:
         skipped = row()
         skipped.skipped = True
         assert qc.clip_name_counts(Batch(rows=[row(), skipped])) == {"MELT0001 pl01": 1}
+
+    def test_witness_cams_of_two_plates_are_two_names(self) -> None:
+        """Review, 2026-11-08: `pl01_wit01` and `pl02_wit01` deliver two names (NAMING_SPEC),
+        and both keyed to `MELT0001 wit01` and were held as duplicates."""
+        first, second = row(), row()
+        first.identity = naming.ShotIdentity("MELT0001", naming.WITNESS_KIND, "01", plate="pl01")
+        second.identity = naming.ShotIdentity("MELT0001", naming.WITNESS_KIND, "01", plate="pl02")
+        batch = Batch(rows=[first, second])
+        qc.apply_batch_rules(batch)
+        assert qc.clip_name_counts(batch) == {"MELT0001 pl01_wit01": 1, "MELT0001 pl02_wit01": 1}
+        assert all("QC-011" not in ids(target.qc) for target in batch.rows)
+
+
+def as_is_row(kind: str, marker: str, clip_name: str) -> ShotRow:
+    """A row no other row rule runs on: a style frame (QC-085) or an Avid reference (QC-088)."""
+    target = row(clip_name=clip_name)
+    target.identity = naming.ShotIdentity("INCA5002", kind, "01")
+    target.qc = [QCResult(marker, "info", "row", kind)]
+    return target
+
+
+def hdri_row(clip_name: str, rendered: bool = True) -> ShotRow:
+    target = row(clip_name=clip_name)
+    target.identity = naming.ShotIdentity("INCA5002", naming.HDRI_KIND, "01")
+    target.qc = [QCResult("QC-080", "info", "row", "an HDRI")]
+    target.hdri_render = media(RATE_24) if rendered else None
+    return target
+
+
+class TestDuplicatesOnEveryKind:
+    """Review, 2026-11-08: the scan and an edit judged QC-011 differently. `run_row_rules`
+    returned before it for an HDRI, a style frame or an Avid reference, while
+    `apply_duplicate_rule` ran it on every row."""
+
+    def both_ways(self, rows: list[ShotRow]) -> tuple[list[list[str]], list[list[str]]]:
+        batch = Batch(rows=rows)
+        qc.apply_batch_rules(batch)
+        scanned = [[r for r in ids(target.qc) if r == "QC-011"] for target in batch.rows]
+        qc.apply_duplicate_rule(batch, qc.clip_name_counts(batch))
+        edited = [[r for r in ids(target.qc) if r == "QC-011"] for target in batch.rows]
+        return scanned, edited
+
+    def test_two_style_frames_of_one_shot_are_never_duplicates(self) -> None:
+        """Never delivered, so nothing to overwrite: clean at scan and after an edit."""
+        rows = [as_is_row(naming.STYLE_FRAME_KIND, "QC-085", f"sf{i}.png") for i in (1, 2)]
+        assert self.both_ways(rows) == ([[], []], [[], []])
+
+    def test_two_avid_references_of_one_name_are_qc_011(self) -> None:
+        """A bare `avidRef` and `avidRef01` both plan `INCA5002_avidRef01_v01.mp4`."""
+        rows = [as_is_row(naming.AVIDREF_KIND, "QC-088", f"ref{i}.mov") for i in (1, 2)]
+        assert self.both_ways(rows) == ([["QC-011"], ["QC-011"]], [["QC-011"], ["QC-011"]])
+
+    def test_two_hdris_of_one_name_are_qc_011(self) -> None:
+        rows = [hdri_row("a Render 1.mov"), hdri_row("b Render 1.mov")]
+        assert self.both_ways(rows) == ([["QC-011"], ["QC-011"]], [["QC-011"], ["QC-011"]])
+
+    def test_an_hdri_with_no_pre_render_delivers_nothing_to_collide(self) -> None:
+        rows = [hdri_row("a Render 1.mov"), hdri_row("a.exr", rendered=False)]
+        assert self.both_ways(rows) == ([[], []], [[], []])
 
 
 class TestRuleSettings:
@@ -801,30 +933,6 @@ class TestDestinationWritable:
         assert list(tmp_path.iterdir()) == []
 
 
-class TestFreeSpace:
-    def test_enough_room_is_clean(self, tmp_path: Path) -> None:
-        batch = Batch(delivery_root=tmp_path, rows=[row()])
-        assert qc.check_free_space(batch) == []
-
-    def test_not_enough_room_is_qc_063(self, tmp_path: Path) -> None:
-        batch = Batch(delivery_root=tmp_path, rows=[row()])
-        assert batch.rows[0].media is not None
-        batch.rows[0].media.size = 1 << 60
-        results = qc.check_free_space(batch)
-        assert ids(results) == ["QC-063"]
-        assert results[0].severity == "error"
-        assert results[0].scope == "batch"
-
-    def test_no_delivery_root_is_qc_062s_business(self) -> None:
-        assert qc.check_free_space(Batch(rows=[row()])) == []
-
-    def test_the_estimate_charges_every_picture_deliverable(self) -> None:
-        batch = Batch(rows=[row()])
-        assert batch.rows[0].media is not None
-        batch.rows[0].media.size = 264_000  # 1000 bytes a frame over 264 frames
-        assert qc.estimate_output_bytes(batch) == 1000 * 240 * qc.PICTURE_DELIVERABLES_PER_ROW
-
-
 class TestPreflight:
     def test_it_records_what_the_disk_says(self, tmp_path: Path) -> None:
         delivery = tmp_path / "delivery"
@@ -860,7 +968,7 @@ class TestBlockingResults:
 
     def test_a_batch_scope_warning_does_not(self, tmp_path: Path) -> None:
         batch = Batch(delivery_root=tmp_path, rows=[row()])
-        batch.qc.append(QCResult("QC-063", "warning", "batch", "not much room left"))
+        batch.qc.append(QCResult("QC-062", "warning", "batch", "slow to answer"))
         assert qc.blocking_results(batch) == []
 
     def test_a_turnover_scope_error_does_not_stop_the_run(self, tmp_path: Path) -> None:
@@ -872,7 +980,11 @@ class TestBlockingResults:
         broken.qc.append(QCResult("QC-012", "error", "row", "no such file"))
         assert qc.must_fix(Batch(delivery_root=tmp_path, rows=[broken])) == []
 
-    def test_only_the_batch_scope_errors_are_said(self, tmp_path: Path) -> None:
+    def test_only_the_delivery_root_error_is_said_and_an_old_free_space_one_is_not(
+        self, tmp_path: Path
+    ) -> None:
+        """QC-063 retired (user, 2026-11-11: "we don't need to qc this"): one saved in an older
+        batch no longer stops a run."""
         broken = row()
         broken.qc.append(QCResult("QC-012", "error", "row", "no such file"))
         batch = Batch(delivery_root=tmp_path, rows=[broken])
@@ -880,10 +992,7 @@ class TestBlockingResults:
             QCResult("QC-062", "error", "batch", "not writable"),
             QCResult("QC-063", "error", "batch", "no room"),
         ]
-        assert [(where, result.rule_id) for where, result in qc.must_fix(batch)] == [
-            ("batch", "QC-062"),
-            ("batch", "QC-063"),
-        ]
+        assert [(where, result.rule_id) for where, result in qc.must_fix(batch)] == [("batch", "QC-062")]
 
     def test_a_skipped_row_s_error_does_not(self, tmp_path: Path) -> None:
         broken = row()
@@ -896,6 +1005,39 @@ class TestBlockingResults:
         failed = row()
         failed.qc.append(QCResult("QC-150", "error", "row", "1 deliverable is not done"))
         assert qc.must_fix(Batch(delivery_root=tmp_path, rows=[failed])) == []
+
+    def test_a_batch_scope_qc_151_does_not_stop_the_run(self, tmp_path: Path) -> None:
+        """QC-151 is batch scope, but it reports on names already delivered: refusing the
+        next run on it left a batch that could never run again (review, 2026-11-08)."""
+        batch = Batch(delivery_root=tmp_path, rows=[row()])
+        batch.qc = [QCResult("QC-151", "error", "batch", "x.mp4: does not parse as a delivery name")]
+        assert qc.must_fix(batch) == []
+
+    def test_a_qc_151_left_by_the_last_run_survives_preflight_and_still_does_not_stop(
+        self, tmp_path: Path
+    ) -> None:
+        """The shape of the bug: preflight clears only its own rules, so a QC-151 stays."""
+        target = row()
+        target.deliverables = [delivered("nonsense", "raw_dir")]
+        batch = Batch(delivery_root=tmp_path, rows=[target])
+        qc.apply_phase_b(batch)
+        qc.preflight(batch)
+        assert "QC-151" in ids(batch.qc)
+        assert qc.must_fix(batch) == []
+
+    def test_only_the_delivery_root_rules_stop_a_run(self) -> None:
+        assert frozenset({"QC-062"}) == qc.RUN_STOPPING_RULES
+
+    def test_a_qc_151_is_logged_without_saying_it_blocks(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        batch = Batch(delivery_root=tmp_path, rows=[row()])
+        batch.qc = [QCResult("QC-151", "error", "batch", "x.mp4: does not parse")]
+        with caplog.at_level(logging.DEBUG, logger="proingest.core.qc"):
+            qc.log_results(batch, "after the run")
+        messages = [record.getMessage() for record in caplog.records]
+        assert messages[0] == "after the run: batch: QC-151 x.mp4: does not parse"
+        assert messages[-1].endswith("nothing blocks the run")
 
 
 class TestLogResults:
@@ -925,6 +1067,19 @@ class TestLogResults:
             ("INFO", f"{where}: QC-018 decoded as BT.709"),
             ("INFO", "after the scan: QC summary: 1 errors, 1 warnings, 1 info; nothing blocks the run"),
         ]
+
+    def test_a_red_warning_does_not_say_it_holds_the_shot(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Review, 2026-11-08: QC-089 renders (`models.RED_WARNING_RULES`), as the Issues sheet
+        and the Fix-it report say; the log said it held the shot."""
+        plate = row()
+        plate.qc = [QCResult("QC-089", "error", "row", "260 frames")]
+        batch = Batch(
+            delivery_root=tmp_path, turnovers=[Turnover("t1", tmp_path / "Turnover121")], rows=[plate]
+        )
+        where = "after the scan: Turnover121 / MELT0001 (MELT0001_pl01)"
+        assert self.logged(caplog, batch)[0] == ("ERROR", f"{where}: QC-089 260 frames")
 
     def test_a_batch_scope_error_says_it_stops_the_run(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -964,9 +1119,9 @@ class TestLogResults:
         turnover = Turnover("t1", tmp_path / "T")
         turnover.qc = [QCResult("QC-071", "error", "turnover", "the ALE does not match")]
         batch = Batch(delivery_root=tmp_path, turnovers=[turnover], rows=[plate])
-        batch.qc = [QCResult("QC-063", "warning", "batch", "not much room left")]
+        batch.qc = [QCResult("QC-062", "warning", "batch", "slow to answer")]
         assert [message for _, message in self.logged(caplog, batch)][:3] == [
-            "after the scan: batch: QC-063 not much room left",
+            "after the scan: batch: QC-062 slow to answer",
             "after the scan: T: QC-071 Fix in Resolve - the ALE does not match",
             "after the scan: T / MELT0001 (MELT0001_pl01) / r.mp4: QC-100 ffmpeg failed",
         ]
@@ -985,13 +1140,20 @@ class TestClfRule:
         assert results[0].message.startswith(qc.UNGRADED)
         assert "C4261.amf carries no CLF and no CDL" in results[0].message
 
-    def test_a_row_with_no_amf_is_ungraded_from_the_csv_colour_space(self) -> None:
+    def test_a_row_with_no_amf_is_ungraded_from_the_csv_color_space(self) -> None:
         plain = row(source_encoding="Apple Log", grade=None)
         results = qc.check_clf(plain)
         assert ids(results) == ["QC-009"]
-        assert "read as Apple Log, the CSV's Input Color Space" in results[0].message
+        assert "the CSV's Input Color Space is read as Apple Log" in results[0].message
 
-    def test_a_row_with_no_colour_at_all_leaves_it_to_qc_046(self) -> None:
+    def test_a_rec709_clip_quotes_what_the_csv_said(self) -> None:
+        """Not only the encoding it was read as, which the CSV never wrote (review)."""
+        plain = row(source_encoding=color.csv_encoding("Rec.709 Gamma 2.4"), grade=None)
+        plain.csv_input_color_space = "Rec.709 Gamma 2.4"
+        (said,) = qc.check_clf(plain)
+        assert f"Input Color Space 'Rec.709 Gamma 2.4', is read as {plain.source_encoding}" in said.message
+
+    def test_a_row_with_no_color_at_all_leaves_it_to_qc_046(self) -> None:
         assert qc.check_clf(row(source_encoding=None, grade=None)) == []
 
     def test_a_cdl_in_place_of_a_clf_is_a_grade(self) -> None:
@@ -1015,7 +1177,7 @@ class TestClfRule:
 
 
 class TestApprovedRule:
-    """QC-045: the row will be delivered at an In/Out the colour session did not approve."""
+    """QC-045: the row will be delivered at an In/Out the color session did not approve."""
 
     def test_a_trim_away_from_the_approved_cut_is_a_warning(self) -> None:
         trimmed = row(current=InOut(20, 200))
@@ -1342,6 +1504,28 @@ class TestPhaseBAudio:
         assert ids(results) == ["QC-121"]
         assert results[0].severity == "warning"
 
+    def test_a_cut_wav_that_is_not_pcm16_is_an_error(self, tmp_path: Path) -> None:
+        """Review, 2026-11-08: a row with a range is extracted at 16 bit whatever the source
+        (QC_RULES), so 24 bit out of a wav source there is a failure, not a byte copy."""
+        source = fixtures.make_wav(tmp_path / "src" / "deep.wav", seconds=0.25, bit_depth=24)
+        destination = tmp_path / "out" / "MELT0001_pl01_audio_v01.wav"
+        destination.parent.mkdir()
+        shutil.copyfile(source, destination)
+        job = DeliverableJob(
+            kind="audio",
+            source=source,
+            destination=destination,
+            version=1,
+            shot_code="MELT0001",
+            elem="pl01",
+            in_frame=0,
+            out_frame=5,
+            rate=RATE_24,
+        )
+        deliverable = Deliverable(kind="audio", name=destination.name, path=destination, version=1)
+        found = [result for result in qc.run_phase_b(job, deliverable) if result.rule_id == "QC-121"]
+        assert [result.severity for result in found] == ["error"]
+
 
 def delivered(name: str, kind: str, version: int = 1, res: str | None = None) -> Deliverable:
     return Deliverable(kind=kind, name=name, path=Path("/d") / name, version=version, res=res, status="done")
@@ -1424,11 +1608,60 @@ class TestNamesReparse:
         batch = self.batch_with(delivered("MELT0001_pl02_raw_4k_v01", "raw_dir", res="4k"))
         assert "pl02" in qc.check_names_reparse(batch)[0].message
 
+    def test_a_corrected_shot_marked_for_the_next_run_is_not_asked(self) -> None:
+        """Review, 2026-11-11: MELT0001 corrected to MELT0002 and put back for the next Run read
+        as "reads as MELT0001, but the row is MELT0002" on Export, as QC-150 already skips it."""
+        batch = self.batch_with(delivered("MELT0001_pl01_raw_4k_v01", "raw_dir", res="4k"))
+        batch.rows[0].shot_code_override = "MELT0002"
+        batch.rows[0].rerun = True
+        assert qc.check_names_reparse(batch) == []
+
     def test_a_deliverable_that_never_landed_is_not_asked(self) -> None:
         """QC-150 owns an unwritten deliverable; this rule is about delivered names."""
         item = delivered("nonsense", "raw_dir")
         item.status = "planned"
         assert qc.check_names_reparse(self.batch_with(item)) == []
+
+    def as_is_batch(self, kind: str, index: str, *items: Deliverable) -> Batch:
+        target = row()
+        target.identity = naming.ShotIdentity("INCA5002", kind, index)
+        target.deliverables = list(items)
+        return Batch(rows=[target])
+
+    @pytest.mark.parametrize(
+        ("kind", "name"),
+        [
+            ("avidRef", "INCA5002_avidRef01_v01.mp4"),
+            ("meas", "INCA5002_meas01_v01.mp4"),
+            ("recon", "INCA5002_recon01_v01.mp4"),
+            ("avidRef", "INCA5002_avidRef01_v01.png"),
+            ("meas", "INCA5002_meas01_v01.jpg"),
+        ],
+    )
+    def test_a_delivered_as_is_file_reads_back_clean(self, kind: str, name: str) -> None:
+        """These names have no element segment; the kind and index are read from `aux`
+        (review, 2026-11-08: every one used to fail as "reads as None")."""
+        batch = self.as_is_batch(kind, "01", delivered(name, "avidref"))
+        assert qc.check_names_reparse(batch) == []
+
+    def test_an_as_is_file_for_another_index_is_qc_151(self) -> None:
+        batch = self.as_is_batch("avidRef", "01", delivered("INCA5002_avidRef02_v01.mp4", "avidref"))
+        results = qc.check_names_reparse(batch)
+        assert ids(results) == ["QC-151"]
+        assert "avidRef 02" in results[0].message
+
+    def test_an_as_is_file_of_another_kind_is_qc_151(self) -> None:
+        batch = self.as_is_batch("meas", "01", delivered("INCA5002_recon01_v01.mp4", "avidref"))
+        assert ids(qc.check_names_reparse(batch)) == ["QC-151"]
+
+    def test_an_as_is_file_for_another_shot_is_qc_151(self) -> None:
+        batch = self.as_is_batch("avidRef", "01", delivered("INCA5003_avidRef01_v01.mp4", "avidref"))
+        assert "INCA5003" in qc.check_names_reparse(batch)[0].message
+
+    def test_a_delivered_as_is_row_can_cancel_its_rerun(self) -> None:
+        """`cancel_rerun_refusal` asks the same question, and refused every one of these."""
+        batch = self.as_is_batch("avidRef", "01", delivered("INCA5002_avidRef01_v01.mp4", "avidref"))
+        assert qc.cancel_rerun_refusal(batch.rows[0]) is None
 
 
 class TestApplyPhaseB:
@@ -1502,6 +1735,7 @@ class TestCancelRerunRefusal:
         target.shot_code_override = "MELT0042"
         refusal = qc.cancel_rerun_refusal(target)
         assert refusal is not None and "MELT0042" in refusal and "put it back" in refusal
+        assert refusal.endswith("before canceling"), "US spelling (review, 2026-11-11)"
 
     def test_a_trim_since_the_delivery_refuses(self) -> None:
         target = self.armed()
@@ -1511,6 +1745,7 @@ class TestCancelRerunRefusal:
         target.current = InOut(target.current.in_frame + 2, target.current.out_frame)
         refusal = qc.cancel_rerun_refusal(target)
         assert refusal is not None and "put the range back" in refusal
+        assert refusal.endswith("before canceling")
 
     def test_a_new_shot_type_refuses(self) -> None:
         target = self.armed()

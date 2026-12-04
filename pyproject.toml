@@ -1,11 +1,11 @@
 [project]
 name = "proingest"
-version = "0.5.50"
+version = "0.5.62"
 description = "VFX turnover ingest and conform tool"
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
-    # 2.5 is the floor for the ACES 2.0 studio built-in config the colour session
+    # 2.5 is the floor for the ACES 2.0 studio built-in config the color session
     # is pinned to (COLOR_AND_FORMAT section 1, OQ-29). No config files ship.
     "opencolorio>=2.5",
     "openexr>=3.2",
@@ -18,7 +18,24 @@ dependencies = [
 # PyInstaller is a dev dependency rather than a build-only one because
 # `build/bundle.py` imports its hook helpers, and that module is linted,
 # type checked and covered by `tests/test_bundle.py` like any other.
-dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.11", "pyinstaller>=6.11"]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.6",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pyinstaller>=6.11",
+    "python-docx>=1.1",
+    "pypdf==7.2.0",
+]
+
+# Ask, the assistant (ASSISTANT_PLAN.md): macOS on Apple Silicon only, so the marker keeps
+# it off Windows, Intel Macs and Linux, where `uv sync --extra ask` installs nothing.
+# mlx-lm is pinned to the version the model file was checked with (plan section 3). pypdf
+# reads the Resolve manual's text (`core/assistant/manual.py`); dev has it for the tests.
+ask = [
+    "mlx-lm==0.32.2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "pypdf==7.2.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [project.scripts]
 proingest = "proingest.__main__:main"
@@ -53,8 +70,15 @@ module = [
     "openpyxl.*",
     # PyInstaller ships no stubs; `build/bundle.py` uses two hook helpers.
     "PyInstaller.*",
+    # Ask's runtime, installed only on an Apple Silicon Mac (the `ask` extra).
+    "mlx.*",
+    "mlx_lm.*",
 ]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: renders full-size plates or a whole run; `pytest -m \"not slow\"` leaves them to CI",
+]
+addopts = "--strict-markers"
